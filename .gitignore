@@ -1,0 +1,9 @@
+.build/
+.swiftpm/
+.DS_Store
+*.xcodeproj
+xcuserdata/
+BarKeep.app/
+*.zip
+Resources/AppIcon.iconset/
+Resources/AppIcon.icns
