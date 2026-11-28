@@ -175,11 +175,13 @@ final class MenuBarLayoutStore {
             }
 
             let protectedPrefixes = ["io.github.yoyolikescici.barkeep", "BarKeep", "com.apple."]
+            // On notched MacBook screens, auxiliaryTopRightArea is ~580pt wide, so default to a tighter initial threshold
+            let defaultKeepMaxPos: Double = ScreenBarGeometry.anyScreenHasNotch ? 215.0 : 310.0
             var toHide = Set<String>()
             for entry in entries where entry.isAllowed {
                 if protectedPrefixes.contains(where: { entry.canonicalID.hasPrefix($0) }) { continue }
                 let pos = entry.allIdentifiers.compactMap { ownerMinPos[$0] }.min() ?? 9999.0
-                if pos > 310.0 {
+                if pos > defaultKeepMaxPos {
                     toHide.insert(entry.canonicalID)
                 }
             }

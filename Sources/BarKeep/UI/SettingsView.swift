@@ -106,22 +106,31 @@ private struct FloatingBarSettingsTab: View {
                             .foregroundStyle(.secondary)
 
                         HStack(spacing: 10) {
-                            Button("极简（顶部仅留最右 4 个第三方图标）") {
+                            if ScreenBarGeometry.anyScreenHasNotch {
+                                Button("刘海屏专属（顶部仅留最右 3 个应用）") {
+                                    MenuBarLayoutStore.shared.hideAllExceptRightmost(keepCount: 3, items: scanner.allItems) {
+                                        scanner.scanRunningMenuApps()
+                                    }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                            }
+
+                            Button("极简（留最右 4 个应用）") {
                                 MenuBarLayoutStore.shared.hideAllExceptRightmost(keepCount: 4, items: scanner.allItems) {
                                     scanner.scanRunningMenuApps()
                                 }
                             }
                             .controlSize(.small)
 
-                            Button("适中（顶部保留最右 7 个图标）") {
+                            Button("适中（留最右 7 个应用）") {
                                 MenuBarLayoutStore.shared.hideAllExceptRightmost(keepCount: 7, items: scanner.allItems) {
                                     scanner.scanRunningMenuApps()
                                 }
                             }
-                            .buttonStyle(.borderedProminent)
                             .controlSize(.small)
 
-                            Button("宽松（顶部保留最右 11 个图标）") {
+                            Button("宽松（留最右 11 个应用）") {
                                 MenuBarLayoutStore.shared.hideAllExceptRightmost(keepCount: 11, items: scanner.allItems) {
                                     scanner.scanRunningMenuApps()
                                 }
@@ -382,24 +391,30 @@ private struct AppearanceSpacingTab: View {
                         }
 
                         HStack {
-                            Text("图标距屏幕右侧距离：")
+                            let isCurrentNotched = MenuBarManager.shared.currentMenuBarScreen.map { ScreenBarGeometry(screen: $0).hasNotch } ?? false
+                            Text(isCurrentNotched ? "刘海屏图标距右距离：" : "标准屏图标距右距离：")
                             Slider(value: Binding(
-                                get: { settings.pillOffsetFromRight },
+                                get: { isCurrentNotched ? settings.pillOffsetNotched : settings.pillOffsetStandard },
                                 set: { newVal in
-                                    settings.useCustomPillPosition = true
-                                    settings.pillOffsetFromRight = newVal
+                                    if isCurrentNotched {
+                                        settings.useCustomPillNotched = true
+                                        settings.pillOffsetNotched = newVal
+                                    } else {
+                                        settings.useCustomPillStandard = true
+                                        settings.pillOffsetStandard = newVal
+                                    }
+                                    MenuBarManager.shared.repositionAllPills()
                                 }
                             ), in: 60...1500, step: 10)
-                            Text("\(Int(settings.pillOffsetFromRight)) pt")
+                            Text("\(Int(isCurrentNotched ? settings.pillOffsetNotched : settings.pillOffsetStandard)) pt")
                                 .font(.system(size: 12, design: .monospaced))
                                 .frame(width: 65, alignment: .trailing)
                             Button("自动避让对齐") {
-                                settings.useCustomPillPosition = false
-                                MenuBarManager.shared.repositionAllPills()
+                                MenuBarManager.shared.resetPillToAutoPositionForCurrentScreen()
                             }
                             .controlSize(.small)
                         }
-                        Text("提示：无需按住 Command 键，直接用鼠标左键按住顶部 BarKeep 胶囊图标即可左右自由拖动到最顺手的空位。")
+                        Text("提示：有刘海屏与无刘海屏的位置独立记忆互不干扰；拖动经过摄像头刘海区域时会自动磁吸跨过刘海，绝不被遮挡。")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }

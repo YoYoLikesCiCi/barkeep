@@ -13,7 +13,7 @@ private final class MenuBarPillHostView: NSView {
     var onDoubleClick: (() -> Void)?
     var onRightClick: ((NSView) -> Void)?
     var onScrollToggle: ((NSPoint) -> Void)?
-    var onDragOffsetChanged: ((CGFloat) -> Void)?
+    var onDragScreenX: ((CGFloat) -> Void)?
 
     var symbolName: String = "ellipsis" {
         didSet { needsDisplay = true }
@@ -27,7 +27,7 @@ private final class MenuBarPillHostView: NSView {
     }
     private var isDragging: Bool = false
     private var mouseDownScreenPoint: NSPoint = .zero
-    private var initialOffsetFromRight: CGFloat = 640
+    private var initialWindowMinX: CGFloat = 0
     private var pendingSingleClick: DispatchWorkItem?
     private var lastClickUptime: TimeInterval = 0
     private var lastScrollTime: Date = .distantPast
@@ -63,21 +63,28 @@ private final class MenuBarPillHostView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
 
-        let pillRect = bounds.insetBy(dx: 2, dy: 3.5)
+        // Fixed 22pt visual capsule vertically centered inside any menu bar height (24pt, 30pt, or 37pt notched!)
+        let pillHeight: CGFloat = min(22, bounds.height - 4)
+        let pillRect = NSRect(
+            x: 2,
+            y: round((bounds.height - pillHeight) * 0.5),
+            width: bounds.width - 4,
+            height: pillHeight
+        )
         let path = NSBezierPath(roundedRect: pillRect, xRadius: 6, yRadius: 6)
 
         if isActiveState {
-            NSColor.controlAccentColor.withAlphaComponent(0.85).setFill()
+            NSColor.controlAccentColor.withAlphaComponent(0.88).setFill()
             path.fill()
         } else if isHovered {
             NSColor.labelColor.withAlphaComponent(0.18).setFill()
             path.fill()
         } else {
-            NSColor.labelColor.withAlphaComponent(0.09).setFill()
+            NSColor.labelColor.withAlphaComponent(0.10).setFill()
             path.fill()
         }
 
-        NSColor.labelColor.withAlphaComponent(isActiveState ? 0.35 : 0.20).setStroke()
+        NSColor.labelColor.withAlphaComponent(isActiveState ? 0.35 : 0.22).setStroke()
         path.lineWidth = 0.75
         path.stroke()
 
@@ -92,8 +99,8 @@ private final class MenuBarPillHostView: NSView {
 
             let imgSize = tinted.size
             let drawRect = NSRect(
-                x: bounds.midX - imgSize.width * 0.5,
-                y: bounds.midY - imgSize.height * 0.5,
+                x: round(bounds.midX - imgSize.width * 0.5),
+                y: round(bounds.midY - imgSize.height * 0.5),
                 width: imgSize.width,
                 height: imgSize.height
             )
@@ -110,11 +117,7 @@ private final class MenuBarPillHostView: NSView {
         }
         isDragging = false
         mouseDownScreenPoint = NSEvent.mouseLocation
-        if let win = self.window, let screen = win.screen {
-            initialOffsetFromRight = screen.frame.maxX - win.frame.midX
-        } else {
-            initialOffsetFromRight = CGFloat(AppSettings.shared.pillOffsetFromRight)
-        }
+        initialWindowMinX = self.window?.frame.minX ?? mouseDownScreenPoint.x
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -124,8 +127,7 @@ private final class MenuBarPillHostView: NSView {
             isDragging = true
             pendingSingleClick?.cancel()
             pendingSingleClick = nil
-            let newOffset = initialOffsetFromRight - deltaX
-            onDragOffsetChanged?(newOffset)
+            onDragScreenX?(initialWindowMinX + deltaX)
         }
     }
 
@@ -178,14 +180,19 @@ private final class MenuBarPillHostView: NSView {
     }
 }
 
+private struct ScreenPillEntry {
+    let displayID: CGDirectDisplayID
+    let panel: MenuBarPillPanel
+    let view: MenuBarPillHostView
+}
+
 @MainActor
 final class MenuBarManager: NSObject, ObservableObject {
     static let shared = MenuBarManager()
 
     @Published private(set) var isFloatingBarOpen: Bool = false
 
-    private var pillPanels: [MenuBarPillPanel] = []
-    private var pillViews: [MenuBarPillHostView] = []
+    private var pillEntries: [ScreenPillEntry] = []
     private var lastHoverShowTime: Date = .distantPast
 
     private var globalHoverMonitor: Any?
@@ -216,95 +223,130 @@ final class MenuBarManager: NSObject, ObservableObject {
 
     var currentMenuBarScreen: NSScreen? {
         let mouse = NSEvent.mouseLocation
-        if let mouseScreen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) {
-            return mouseScreen
-        }
-        return NSScreen.main ?? NSScreen.screens.first
+        return ScreenBarGeometry.geometry(containing: mouse).screen
     }
 
     var primaryPillAnchorPoint: NSPoint? {
-        let targetScreen = currentMenuBarScreen
-        if let panel = pillPanels.first(where: { $0.screen == targetScreen }) ?? pillPanels.first {
-            return NSPoint(x: panel.frame.midX, y: panel.frame.minY)
+        let targetID = currentMenuBarScreen.map { ScreenBarGeometry(screen: $0).displayID } ?? 0
+        if let entry = pillEntries.first(where: { $0.displayID == targetID }) ?? pillEntries.first {
+            return NSPoint(x: entry.panel.frame.midX, y: entry.panel.frame.minY)
         }
         return nil
     }
 
     func rebuildMenuBarPillsForAllScreens() {
-        for p in pillPanels {
-            p.orderOut(nil)
+        for entry in pillEntries {
+            entry.panel.orderOut(nil)
         }
-        pillPanels.removeAll()
-        pillViews.removeAll()
+        pillEntries.removeAll()
 
         for screen in NSScreen.screens {
-            let panel = createPillPanel(for: screen)
-            pillPanels.append(panel)
-            panel.orderFrontRegardless()
+            let geom = ScreenBarGeometry(screen: screen)
+            let entry = createPillEntry(for: geom)
+            pillEntries.append(entry)
+            entry.panel.orderFrontRegardless()
         }
         repositionAllPills()
         updateToggleVisuals()
     }
 
     func repositionAllPills() {
-        let screens = NSScreen.screens
         let settings = AppSettings.shared
         let pillWidth: CGFloat = 34
+        let screensByID: [CGDirectDisplayID: NSScreen] = Dictionary(
+            uniqueKeysWithValues: NSScreen.screens.map { (ScreenBarGeometry(screen: $0).displayID, $0) }
+        )
 
-        for (idx, panel) in pillPanels.enumerated() where idx < screens.count {
-            let screen = screens[idx]
-            let menuBarHeight = max(24, min(40, screen.frame.maxY - screen.visibleFrame.maxY))
-            let y = screen.frame.maxY - menuBarHeight
+        for entry in pillEntries {
+            guard let screen = screensByID[entry.displayID] else { continue }
+            let geom = ScreenBarGeometry(screen: screen)
 
-            let targetX: CGFloat
-            if settings.useCustomPillPosition {
-                let clampedOffset = min(max(CGFloat(settings.pillOffsetFromRight), 60), screen.frame.width - 200)
-                targetX = round(screen.frame.maxX - clampedOffset - pillWidth * 0.5)
+            let rawX: CGFloat
+            if geom.hasNotch {
+                if settings.useCustomPillNotched {
+                    rawX = screen.frame.maxX - CGFloat(settings.pillOffsetNotched) - pillWidth * 0.5
+                } else {
+                    rawX = computeCollisionFreePillX(for: geom, pillWidth: pillWidth)
+                    let autoOff = Double(screen.frame.maxX - (rawX + pillWidth * 0.5))
+                    if abs(settings.pillOffsetNotched - autoOff) > 2 {
+                        settings.pillOffsetNotched = autoOff
+                    }
+                }
             } else {
-                targetX = computeCollisionFreePillX(for: screen, pillWidth: pillWidth)
-                if idx == 0 {
-                    // Keep displayed slider value in sync without triggering custom mode
-                    let autoOffset = Double(screen.frame.maxX - (targetX + pillWidth * 0.5))
-                    if abs(settings.pillOffsetFromRight - autoOffset) > 2 {
-                        settings.pillOffsetFromRight = autoOffset
+                if settings.useCustomPillStandard {
+                    rawX = screen.frame.maxX - CGFloat(settings.pillOffsetStandard) - pillWidth * 0.5
+                } else {
+                    rawX = computeCollisionFreePillX(for: geom, pillWidth: pillWidth)
+                    let autoOff = Double(screen.frame.maxX - (rawX + pillWidth * 0.5))
+                    if abs(settings.pillOffsetStandard - autoOff) > 2 {
+                        settings.pillOffsetStandard = autoOff
                     }
                 }
             }
 
-            panel.setFrame(NSRect(x: targetX, y: y, width: pillWidth, height: menuBarHeight), display: true)
+            let safeX = geom.clampXOutsideNotch(rawX, width: pillWidth)
+            entry.panel.setFrame(
+                NSRect(x: safeX, y: geom.menuBarMinY, width: pillWidth, height: geom.menuBarHeight),
+                display: true
+            )
+            entry.view.needsDisplay = true
         }
     }
 
-    /// Computes a non-overlapping X coordinate in the empty menu bar gap to the left of all visible status items
-    private func computeCollisionFreePillX(for screen: NSScreen, pillWidth: CGFloat) -> CGFloat {
-        // 1. If MacBook hardware notch exists, sit cleanly just to the left of the notch (in auxiliaryTopLeftArea)
-        if let auxLeft = screen.auxiliaryTopLeftArea, auxLeft.width > 120 {
-            return round(auxLeft.maxX - pillWidth - 10)
+    /// Unified notch-aware & collision-free pill placement:
+    /// Always prefers sitting right next to the status icons on the right side (consistent across notched & non-notched Macs!),
+    /// and cleanly steps across the notch if the right side of a notched MacBook is completely full.
+    private func computeCollisionFreePillX(for geom: ScreenBarGeometry, pillWidth: CGFloat) -> CGFloat {
+        let screen = geom.screen
+
+        // 1. Exact pixel measurement when Accessibility is granted
+        if AXIsProcessTrusted(), let exactLeftmostX = queryExactLeftmostStatusIconX(on: geom) {
+            let candidateRightSideX = round(exactLeftmostX - pillWidth - 8)
+            if let auxRight = geom.auxRight, auxRight.width > 0 {
+                // Notched screen: if there is room to the right of the notch, stay right next to the status icons!
+                if candidateRightSideX >= auxRight.minX + 4 {
+                    return candidateRightSideX
+                }
+                // Otherwise auxRight is full right up to the notch -> step cleanly to the immediate left of the notch
+                if let auxLeft = geom.auxLeft {
+                    return round(auxLeft.maxX - pillWidth - 8)
+                }
+            } else {
+                let minSafeX = screen.frame.minX + min(460, screen.frame.width * 0.30)
+                return max(minSafeX, candidateRightSideX)
+            }
         }
 
-        // 2. If Accessibility is granted, measure exact pixel minX of all visible status items on this screen!
-        if AXIsProcessTrusted(), let exactLeftmostX = queryExactLeftmostStatusIconX(on: screen) {
-            let minSafeX = screen.frame.minX + 420
-            return max(minSafeX, round(exactLeftmostX - pillWidth - 10))
-        }
-
-        // 3. Zero-permission smart gap placement: estimate total width of visible items (including wide text items like Clock/Clash/CodexBar)
+        // 2. Zero-permission smart estimation
         CFPreferencesAppSynchronize("com.apple.MenuBarAgent" as CFString)
         let reportedCount = (CFPreferencesCopyAppValue(
             "MenuBarAnalytics.lastReportedTrailingItemCount" as CFString,
             "com.apple.MenuBarAgent" as CFString
-        ) as? NSNumber)?.intValue ?? 18
+        ) as? NSNumber)?.intValue ?? 14
 
-        // Clock (~145pt) + remaining items (~44pt average accounting for text widgets) + 45pt breathing room
-        let estimatedOccupiedRightWidth = CGFloat(150 + max(0, reportedCount - 1) * 44 + 45)
+        if geom.hasNotch, let auxRight = geom.auxRight {
+            // Estimate width occupied in auxiliaryTopRightArea
+            let estimatedRightWidth = CGFloat(135 + max(0, reportedCount - 1) * 34 + 16)
+            let candidateX = screen.frame.maxX - estimatedRightWidth - pillWidth
+            if candidateX >= auxRight.minX + 4 {
+                return round(candidateX)
+            }
+            // Right of notch is full -> sit cleanly just to the left of the camera notch (magnetic notch skip)
+            if let auxLeft = geom.auxLeft {
+                return round(auxLeft.maxX - pillWidth - 8)
+            }
+        }
+
+        let estimatedOccupiedRightWidth = CGFloat(150 + max(0, reportedCount - 1) * 44 + 40)
         let candidateX = screen.frame.maxX - estimatedOccupiedRightWidth - pillWidth
-        // Keep safely to the right of active app menus (which typically end around x = 360..480)
-        let minAppMenuSafeX = screen.frame.minX + min(520, screen.frame.width * 0.34)
-        let maxRightSafeX = screen.frame.maxX - 320
-        return round(min(max(candidateX, minAppMenuSafeX), maxRightSafeX))
+        let minAppMenuSafeX = screen.frame.minX + min(500, screen.frame.width * 0.33)
+        let maxRightSafeX = screen.frame.maxX - 260
+        return geom.clampXOutsideNotch(min(max(candidateX, minAppMenuSafeX), maxRightSafeX), width: pillWidth)
     }
 
-    private func queryExactLeftmostStatusIconX(on screen: NSScreen) -> CGFloat? {
+    private func queryExactLeftmostStatusIconX(on geom: ScreenBarGeometry) -> CGFloat? {
+        let screen = geom.screen
+        let minAllowedIconX = geom.auxRight?.minX ?? (screen.frame.minX + 260)
         var minStatusX: CGFloat = .greatestFiniteMagnitude
         let hiddenSet = AppSettings.shared.managedHiddenIDs
 
@@ -324,7 +366,7 @@ final class MenuBarManager: NSObject, ObservableObject {
             for child in children {
                 if let frame = StatusItemScanner.axFrame(of: child),
                    frame.width > 2,
-                   frame.minX >= screen.frame.minX + 280,
+                   frame.minX >= minAllowedIconX - 4,
                    frame.maxX <= screen.frame.maxX + 4 {
                     minStatusX = min(minStatusX, frame.minX)
                 }
@@ -334,9 +376,10 @@ final class MenuBarManager: NSObject, ObservableObject {
         return minStatusX < .greatestFiniteMagnitude ? minStatusX : nil
     }
 
-    private func createPillPanel(for screen: NSScreen) -> MenuBarPillPanel {
-        let view = MenuBarPillHostView(frame: NSRect(x: 0, y: 0, width: 34, height: 30))
-        view.toolTip = "单击：弹出浮动状态栏 · 双击：打开配置页 · 左右拖动：调整在状态栏的位置 · 右键：菜单"
+    private func createPillEntry(for geom: ScreenBarGeometry) -> ScreenPillEntry {
+        let pillWidth: CGFloat = 34
+        let view = MenuBarPillHostView(frame: NSRect(x: 0, y: 0, width: pillWidth, height: geom.menuBarHeight))
+        view.toolTip = "单击：弹出浮动状态栏 · 双击：打开配置页 · 左右拖动：调整位置（自动跨过刘海） · 右键：菜单"
 
         view.onSingleClick = { [weak self] anchor in
             self?.onRequestToggleFloatingBar?(anchor)
@@ -351,17 +394,27 @@ final class MenuBarManager: NSObject, ObservableObject {
         view.onScrollToggle = { [weak self] anchor in
             self?.onRequestToggleFloatingBar?(anchor)
         }
-        view.onDragOffsetChanged = { [weak self] newOffset in
-            guard let self = self else { return }
-            let screenW = self.currentMenuBarScreen?.frame.width ?? 1920
-            let clamped = min(max(Double(newOffset), 60.0), Double(screenW - 200))
-            AppSettings.shared.useCustomPillPosition = true
-            AppSettings.shared.pillOffsetFromRight = clamped
+
+        let displayID = geom.displayID
+        view.onDragScreenX = { [weak self] proposedMinX in
+            guard let self = self,
+                  let liveScreen = NSScreen.screens.first(where: { ScreenBarGeometry(screen: $0).displayID == displayID }) else { return }
+            let liveGeom = ScreenBarGeometry(screen: liveScreen)
+            let clampedMinX = liveGeom.clampXOutsideNotch(proposedMinX, width: pillWidth)
+            let newOffset = Double(liveScreen.frame.maxX - (clampedMinX + pillWidth * 0.5))
+
+            if liveGeom.hasNotch {
+                AppSettings.shared.useCustomPillNotched = true
+                AppSettings.shared.pillOffsetNotched = newOffset
+            } else {
+                AppSettings.shared.useCustomPillStandard = true
+                AppSettings.shared.pillOffsetStandard = newOffset
+            }
             self.repositionAllPills()
         }
 
         let panel = MenuBarPillPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 34, height: 30),
+            contentRect: NSRect(x: 0, y: 0, width: pillWidth, height: geom.menuBarHeight),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -373,17 +426,23 @@ final class MenuBarManager: NSObject, ObservableObject {
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
         panel.contentView = view
 
-        pillViews.append(view)
-        return panel
+        return ScreenPillEntry(displayID: displayID, panel: panel, view: view)
     }
 
     func updateToggleVisuals() {
         let preset = AppSettings.shared.iconPreset
         let symbol = isFloatingBarOpen ? preset.activeSymbol : preset.rawValue
-        for v in pillViews {
-            v.symbolName = symbol
-            v.isActiveState = isFloatingBarOpen
+        for entry in pillEntries {
+            entry.view.symbolName = symbol
+            entry.view.isActiveState = isFloatingBarOpen
         }
+    }
+
+    func resetPillToAutoPositionForCurrentScreen() {
+        let settings = AppSettings.shared
+        settings.useCustomPillNotched = false
+        settings.useCustomPillStandard = false
+        repositionAllPills()
     }
 
     // MARK: - Context Menu
@@ -408,6 +467,10 @@ final class MenuBarManager: NSObject, ObservableObject {
 
         menu.addItem(.separator())
 
+        let autoAlignItem = NSMenuItem(title: "自动避让对齐主图标位置", action: #selector(menuResetPillPosition), keyEquivalent: "")
+        autoAlignItem.target = self
+        menu.addItem(autoAlignItem)
+
         let restoreAllItem = NSMenuItem(title: "将全部隐藏图标恢复到顶部状态栏", action: #selector(menuRestoreAll), keyEquivalent: "")
         restoreAllItem.target = self
         menu.addItem(restoreAllItem)
@@ -426,7 +489,7 @@ final class MenuBarManager: NSObject, ObservableObject {
     }
 
     @objc private func menuToggleFloatingBar() {
-        onRequestToggleFloatingBar?(NSEvent.mouseLocation)
+        onRequestToggleFloatingBar?(primaryPillAnchorPoint ?? NSEvent.mouseLocation)
     }
 
     @objc private func menuOpenIconAllocator() {
@@ -435,6 +498,10 @@ final class MenuBarManager: NSObject, ObservableObject {
 
     @objc private func menuOpenSearch() {
         onRequestOpenSearch?()
+    }
+
+    @objc private func menuResetPillPosition() {
+        resetPillToAutoPositionForCurrentScreen()
     }
 
     @objc private func menuRestoreAll() {
@@ -462,13 +529,6 @@ final class MenuBarManager: NSObject, ObservableObject {
             }
             .store(in: &cancellables)
 
-        AppSettings.shared.$pillOffsetFromRight
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                self?.repositionAllPills()
-            }
-            .store(in: &cancellables)
-
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,
@@ -489,10 +549,10 @@ final class MenuBarManager: NSObject, ObservableObject {
                       Date().timeIntervalSince(self.lastHoverShowTime) > 0.85 else { return }
 
                 let mouse = NSEvent.mouseLocation
-                for panel in self.pillPanels {
-                    if panel.frame.insetBy(dx: -14, dy: -6).contains(mouse) {
+                for entry in self.pillEntries {
+                    if entry.panel.frame.insetBy(dx: -14, dy: -8).contains(mouse) {
                         self.lastHoverShowTime = Date()
-                        self.onRequestShowFloatingBar?(NSPoint(x: panel.frame.midX, y: panel.frame.minY))
+                        self.onRequestShowFloatingBar?(NSPoint(x: entry.panel.frame.midX, y: entry.panel.frame.minY))
                         break
                     }
                 }
@@ -503,9 +563,7 @@ final class MenuBarManager: NSObject, ObservableObject {
             Task { @MainActor in
                 guard MenuBarLayoutStore.shared.temporarilyRevealedID != nil else { return }
                 let mouse = NSEvent.mouseLocation
-                let inTopBar = NSScreen.screens.contains { s in
-                    NSMouseInRect(mouse, s.frame, false) && mouse.y >= s.frame.maxY - 40
-                }
+                let inTopBar = NSScreen.screens.contains { ScreenBarGeometry(screen: $0).isPointInMenuBarZone(mouse) }
                 if !inTopBar {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
                         MenuBarLayoutStore.shared.rehideTemporarilyRevealedItemIfNeeded()

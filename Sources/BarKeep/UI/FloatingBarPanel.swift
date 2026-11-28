@@ -11,6 +11,7 @@ final class FloatingBarController: ObservableObject {
     static let shared = FloatingBarController()
 
     @Published private(set) var pointerOffsetFromLeft: CGFloat?
+    @Published private(set) var maxStripContentWidth: CGFloat = 1200
 
     private var panel: KeyableFloatingPanel?
     private var outsideClickMonitor: Any?
@@ -71,11 +72,14 @@ final class FloatingBarController: ObservableObject {
     func updatePanelFrame() {
         guard let panel = panel else { return }
         let anchor = lastAnchorPoint ?? NSEvent.mouseLocation
-        let screen = NSScreen.screens.first(where: { NSMouseInRect(anchor, $0.frame, false) })
-            ?? MenuBarManager.shared.currentMenuBarScreen
-            ?? NSScreen.main
-            ?? NSScreen.screens.first!
+        let geom = ScreenBarGeometry.geometry(containing: anchor)
+        let screen = geom.screen
         let settings = AppSettings.shared
+
+        let newMaxStrip = max(220, screen.frame.width - 160)
+        if abs(maxStripContentWidth - newMaxStrip) > 1 {
+            maxStripContentWidth = newMaxStrip
+        }
 
         panel.contentView?.layoutSubtreeIfNeeded()
         let fitting = panel.contentView?.fittingSize ?? CGSize(width: 420, height: 44)
@@ -84,13 +88,11 @@ final class FloatingBarController: ObservableObject {
         let width = max(180, min(maxAllowedWidth, fitting.width))
         let height = max(36, fitting.height)
 
-        // Center the floating bar horizontally directly underneath the clicked anchor X position!
         let desiredOriginX = round(anchor.x - width * 0.5)
         let minOriginX = screen.frame.minX + 8
         let maxOriginX = max(minOriginX, screen.frame.maxX - width - 8)
         let originX = min(max(desiredOriginX, minOriginX), maxOriginX)
 
-        // Compute relative X of the click inside the floating bar for the subtle top pointer caret
         let rawRelX = anchor.x - originX
         if rawRelX >= 18 && rawRelX <= width - 18 {
             pointerOffsetFromLeft = rawRelX
@@ -99,7 +101,7 @@ final class FloatingBarController: ObservableObject {
         }
 
         let gap = CGFloat(settings.floatingBarGapFromTop)
-        let originY = screen.visibleFrame.maxY - height - gap
+        let originY = round(geom.floatingBarTopAnchorY - height - gap)
 
         panel.setFrame(NSRect(x: originX, y: originY, width: width, height: height), display: true)
     }
@@ -158,9 +160,8 @@ final class FloatingBarController: ObservableObject {
                 guard let self = self, let panel = self.panel, panel.isVisible else { return }
                 let mouse = NSEvent.mouseLocation
                 if !panel.frame.contains(mouse) {
-                    let inTopMenuBar = NSScreen.screens.contains { s in
-                        NSMouseInRect(mouse, s.frame, false) && mouse.y >= s.frame.maxY - 34
-                    }
+                    // Notch-aware menu bar hit test so 37-44pt notched MacBook bars never trigger outside-click races!
+                    let inTopMenuBar = NSScreen.screens.contains { ScreenBarGeometry(screen: $0).isPointInMenuBarZone(mouse) }
                     if !inTopMenuBar {
                         self.hide()
                     }
@@ -287,7 +288,7 @@ struct FloatingStatusBarStripView: View {
                         }
                         .padding(.horizontal, 4)
                     }
-                    .frame(maxWidth: (NSScreen.main?.frame.width ?? 1600) - 160)
+                    .frame(maxWidth: controller.maxStripContentWidth)
                     .fixedSize(horizontal: true, vertical: false)
                 }
 

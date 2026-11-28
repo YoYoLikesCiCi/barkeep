@@ -63,24 +63,31 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(floatingBarIconSize, forKey: "floatingBarIconSize_v2") }
     }
 
-    @Published var pillOffsetFromRight: Double {
-        didSet { defaults.set(pillOffsetFromRight, forKey: "pillOffsetFromRight_v6") }
+    /// Independent saved offsets for non-notched vs notched displays so multi-screen setups never conflict
+    @Published var pillOffsetStandard: Double {
+        didSet { defaults.set(pillOffsetStandard, forKey: "pillOffsetStandard_v7") }
     }
 
-    @Published var useCustomPillPosition: Bool {
-        didSet { defaults.set(useCustomPillPosition, forKey: "useCustomPillPosition_v6") }
+    @Published var pillOffsetNotched: Double {
+        didSet { defaults.set(pillOffsetNotched, forKey: "pillOffsetNotched_v7") }
+    }
+
+    @Published var useCustomPillStandard: Bool {
+        didSet { defaults.set(useCustomPillStandard, forKey: "useCustomPillStandard_v7") }
+    }
+
+    @Published var useCustomPillNotched: Bool {
+        didSet { defaults.set(useCustomPillNotched, forKey: "useCustomPillNotched_v7") }
     }
 
     @Published var showAllItemsInFloatingBar: Bool {
         didSet { defaults.set(showAllItemsInFloatingBar, forKey: "showAllItemsInFloatingBar_v3") }
     }
 
-    /// Registry IDs that BarKeep actively hides from the native macOS status bar (sets isAllowed=false)
     @Published var managedHiddenIDs: Set<String> {
         didSet { defaults.set(Array(managedHiddenIDs), forKey: "managedHiddenIDs_v3") }
     }
 
-    /// Registry IDs that the user had already disabled in System Settings prior to BarKeep
     @Published var userPreDisabledIDs: Set<String> {
         didSet { defaults.set(Array(userPreDisabledIDs), forKey: "userPreDisabledIDs_v3") }
     }
@@ -133,13 +140,27 @@ final class AppSettings: ObservableObject {
             self.floatingBarIconSize = 20.0
         }
 
-        if defaults.object(forKey: "pillOffsetFromRight_v6") != nil {
-            self.pillOffsetFromRight = defaults.double(forKey: "pillOffsetFromRight_v6")
+        if defaults.object(forKey: "pillOffsetStandard_v7") != nil {
+            self.pillOffsetStandard = defaults.double(forKey: "pillOffsetStandard_v7")
+        } else if defaults.object(forKey: "pillOffsetFromRight_v6") != nil {
+            self.pillOffsetStandard = defaults.double(forKey: "pillOffsetFromRight_v6")
         } else {
-            self.pillOffsetFromRight = 960.0
+            self.pillOffsetStandard = 920.0
         }
 
-        self.useCustomPillPosition = defaults.bool(forKey: "useCustomPillPosition_v6")
+        if defaults.object(forKey: "pillOffsetNotched_v7") != nil {
+            self.pillOffsetNotched = defaults.double(forKey: "pillOffsetNotched_v7")
+        } else {
+            self.pillOffsetNotched = 540.0
+        }
+
+        if defaults.object(forKey: "useCustomPillStandard_v7") != nil {
+            self.useCustomPillStandard = defaults.bool(forKey: "useCustomPillStandard_v7")
+        } else {
+            self.useCustomPillStandard = defaults.bool(forKey: "useCustomPillPosition_v6")
+        }
+
+        self.useCustomPillNotched = defaults.bool(forKey: "useCustomPillNotched_v7")
 
         self.showAllItemsInFloatingBar = defaults.bool(forKey: "showAllItemsInFloatingBar_v3")
 
