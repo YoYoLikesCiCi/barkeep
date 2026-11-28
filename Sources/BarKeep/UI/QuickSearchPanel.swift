@@ -129,9 +129,19 @@ struct QuickSearchView: View {
                                     triggerSelected()
                                 } label: {
                                     HStack(spacing: 10) {
-                                        Image(nsImage: item.icon)
-                                            .resizable()
-                                            .frame(width: 24, height: 24)
+                                        if item.isTemplateIcon {
+                                            Image(nsImage: item.icon)
+                                                .renderingMode(.template)
+                                                .resizable()
+                                                .aspectRatio(contentMode: .fit)
+                                                .frame(width: 19, height: 19)
+                                                .frame(width: 24, height: 24)
+                                                .foregroundStyle(.primary)
+                                        } else {
+                                            Image(nsImage: item.icon)
+                                                .resizable()
+                                                .frame(width: 24, height: 24)
+                                        }
 
                                         VStack(alignment: .leading, spacing: 1) {
                                             Text(item.name)

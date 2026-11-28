@@ -194,20 +194,56 @@ private struct FloatingBarSettingsTab: View {
 
 // MARK: - Tab 2: Visual Icon Allocator
 
+private enum AllocatorFilter: String, CaseIterable, Identifiable {
+    case all = "全部图标"
+    case appsOnly = "第三方应用"
+    case systemOnly = "macOS 系统图标"
+
+    var id: String { rawValue }
+}
+
 private struct IconAllocatorTab: View {
     @ObservedObject private var scanner = StatusItemScanner.shared
     @ObservedObject private var settings = AppSettings.shared
+    @State private var filter: AllocatorFilter = .all
+
+    private var filteredShown: [MenuBarItemInfo] {
+        switch filter {
+        case .all: return scanner.shownItems
+        case .appsOnly: return scanner.shownItems.filter { !$0.isSystemItem }
+        case .systemOnly: return scanner.shownItems.filter { $0.isSystemItem }
+        }
+    }
+
+    private var filteredHidden: [MenuBarItemInfo] {
+        switch filter {
+        case .all: return scanner.hiddenItems
+        case .appsOnly: return scanner.hiddenItems.filter { !$0.isSystemItem }
+        case .systemOnly: return scanner.hiddenItems.filter { $0.isSystemItem }
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("精细管理每个应用的图标显隐位置")
+                    Text("精细管理每个应用及 macOS 系统图标的显隐位置")
                         .font(.system(size: 13, weight: .semibold))
-                    Text("移入右侧「下方浮动状态栏」的图标会从 macOS 顶部原生状态栏中彻底隐藏。")
+                    Text("支持第三方应用与系统原生图标（Wi-Fi、蓝牙、声音、输入法、电池、密码、天气等）零闪烁收纳。")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                 }
+                Spacer()
+                Picker("", selection: $filter) {
+                    ForEach(AllocatorFilter.allCases) { f in
+                        Text(f.rawValue).tag(f)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 240)
+            }
+
+            HStack {
                 Spacer()
                 if !settings.hiddenFromDrawerIDs.isEmpty {
                     Button("恢复已忽略项 (\(settings.hiddenFromDrawerIDs.count))") {
@@ -230,15 +266,21 @@ private struct IconAllocatorTab: View {
             }
 
             HStack(spacing: 12) {
-                GroupBox("顶部原生状态栏 · 常驻显示 (\(scanner.shownItems.count))") {
-                    List(scanner.shownItems) { item in
+                GroupBox("顶部原生状态栏 · 常驻显示 (\(filteredShown.count))") {
+                    List(filteredShown) { item in
                         HStack(spacing: 8) {
-                            Image(nsImage: item.icon)
-                                .resizable()
-                                .frame(width: 20, height: 20)
+                            AllocatorItemIconView(item: item)
                             Text(item.name)
                                 .font(.system(size: 12, weight: .medium))
                                 .lineLimit(1)
+                            if item.isSystemItem {
+                                Text("系统")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(.blue)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Color.blue.opacity(0.14), in: Capsule())
+                            }
                             Spacer()
                             Button {
                                 MenuBarLayoutStore.shared.setItemHiddenInFloatingBar(item.id, hidden: true) {
@@ -255,15 +297,21 @@ private struct IconAllocatorTab: View {
                     .listStyle(.plain)
                 }
 
-                GroupBox("下方浮动状态栏 · 已从顶部隐藏 (\(scanner.hiddenItems.count))") {
-                    List(scanner.hiddenItems) { item in
+                GroupBox("下方浮动状态栏 · 已从顶部隐藏 (\(filteredHidden.count))") {
+                    List(filteredHidden) { item in
                         HStack(spacing: 8) {
-                            Image(nsImage: item.icon)
-                                .resizable()
-                                .frame(width: 20, height: 20)
+                            AllocatorItemIconView(item: item)
                             Text(item.name)
                                 .font(.system(size: 12, weight: .medium))
                                 .lineLimit(1)
+                            if item.isSystemItem {
+                                Text("系统")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(.blue)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Color.blue.opacity(0.14), in: Capsule())
+                            }
                             Spacer()
                             Button {
                                 settings.togglePinned(item.id)
@@ -292,6 +340,27 @@ private struct IconAllocatorTab: View {
             }
         }
         .padding(4)
+    }
+}
+
+private struct AllocatorItemIconView: View {
+    let item: MenuBarItemInfo
+
+    var body: some View {
+        if item.isTemplateIcon {
+            Image(nsImage: item.icon)
+                .renderingMode(.template)
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 17, height: 17)
+                .frame(width: 20, height: 20)
+                .foregroundStyle(.primary)
+        } else {
+            Image(nsImage: item.icon)
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 20, height: 20)
+        }
     }
 }
 

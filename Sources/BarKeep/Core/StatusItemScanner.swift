@@ -15,10 +15,18 @@ final class StatusItemScanner: ObservableObject {
     private let ignoredRegistryIDs: Set<String> = [
         "io.github.yoyolikescici.barkeep",
         "BarKeep",
-        "com.apple.ScriptMonitor",
-        "com.apple.SSMenuAgent",
-        "com.apple.Passwords"
+        "com.apple.ScriptMonitor"
     ]
+
+    /// Bundle IDs handled via SystemMenuBarCatalog so they aren't duplicated in third-party scan
+    private var catalogHandledBundles: Set<String> {
+        var set = Set<String>()
+        for spec in SystemMenuBarCatalog.allSpecs {
+            set.formUnion(spec.associatedBundles)
+            set.insert(spec.id)
+        }
+        return set
+    }
 
     private init() {
         refreshPermissions()
@@ -36,7 +44,7 @@ final class StatusItemScanner: ObservableObject {
         }
     }
 
-    // MARK: - Exact Registry-Backed Discovery
+    // MARK: - Comprehensive Discovery (Both macOS System Icons & Third-Party App Icons!)
 
     func scanRunningMenuApps() {
         refreshPermissions()
@@ -45,8 +53,8 @@ final class StatusItemScanner: ObservableObject {
 
         let entries = store.readTrackedEntries()
         let posMap = store.readPreferredPositions()
+        let ccDefaults = store.readControlCenterDefaults()
 
-        // Precompute min preferred position per owner
         var ownerPos: [String: Double] = [:]
         for (k, pos) in posMap where k.hasPrefix("status:") {
             let rest = String(k.dropFirst("status:".count))
@@ -56,7 +64,6 @@ final class StatusItemScanner: ObservableObject {
             }
         }
 
-        // Index all currently running processes by bundleID, outerAppBundleID, exeName, and exePath
         let ownPID = ProcessInfo.processInfo.processIdentifier
         var runningByKey: [String: NSRunningApplication] = [:]
         let allRunning = NSWorkspace.shared.runningApplications.filter { $0.processIdentifier != ownPID }
@@ -78,21 +85,75 @@ final class StatusItemScanner: ObservableObject {
             }
         }
 
+        let controlCenterPID = runningByKey["com.apple.controlcenter"]?.processIdentifier ?? 0
         var discovered: [MenuBarItemInfo] = []
-        var seenCanonical = Set<String>()
+        var seenIDs = Set<String>()
 
+        // 1. Discover active macOS Built-in System Icons
+        for spec in SystemMenuBarCatalog.allSpecs {
+            guard !settings.hiddenFromDrawerIDs.contains(spec.id) else { continue }
+
+            let isActiveOnMac: Bool
+            if spec.id == "system:2" || spec.id == "system:8" {
+                isActiveOnMac = true // Clock & Control Center are always active
+            } else if !spec.associatedBundles.isEmpty {
+                // Bundle-backed system item (Input Source, Passwords, Weather, TimeMachine, ScreenSharing)
+                isActiveOnMac = spec.associatedBundles.contains { runningByKey[$0] != nil }
+            } else {
+                // ControlCenter module (Wi-Fi, Bluetooth, Sound, Battery, ScreenMirroring, Displays, Keyboard)
+                let inCCVisible: Bool = {
+                    guard let vk = spec.visibleCCKey, let num = ccDefaults[vk] as? NSNumber else { return false }
+                    return num.boolValue
+                }()
+                let inAgentPositions: Bool = {
+                    guard let mk = spec.moduleKeyInAgent else { return false }
+                    return posMap[mk] != nil
+                }()
+                isActiveOnMac = inCCVisible || inAgentPositions || settings.managedHiddenIDs.contains(spec.id)
+            }
+
+            guard isActiveOnMac else { continue }
+            seenIDs.insert(spec.id)
+
+            let pos = (spec.moduleKeyInAgent.flatMap { posMap[$0] }) ?? spec.defaultPosition
+            let isHidden = settings.managedHiddenIDs.contains(spec.id)
+            let isPinned = settings.pinnedBundleIDs.contains(spec.id)
+
+            let (iconImg, isTemplate) = Self.makeSystemItemIcon(spec: spec)
+            let targetPID = spec.associatedBundles.compactMap { runningByKey[$0]?.processIdentifier }.first ?? controlCenterPID
+
+            discovered.append(
+                MenuBarItemInfo(
+                    id: spec.id,
+                    pid: targetPID,
+                    bundleIdentifier: spec.associatedBundles.first ?? "com.apple.controlcenter",
+                    name: spec.name,
+                    badgeLabel: "系统",
+                    icon: iconImg,
+                    isTemplateIcon: isTemplate,
+                    isSystemItem: true,
+                    settingsURLString: spec.settingsURL,
+                    launchAppPath: spec.launchAppPath,
+                    preferredPosition: pos,
+                    isHiddenInFloatingBar: isHidden,
+                    isPinned: isPinned
+                )
+            )
+        }
+
+        // 2. Discover Third-Party Menu Bar Apps
+        let handledSystemBundles = catalogHandledBundles
         for entry in entries {
             let cid = entry.canonicalID
-            guard !seenCanonical.contains(cid),
+            guard !seenIDs.contains(cid),
                   !ignoredRegistryIDs.contains(cid),
+                  !handledSystemBundles.contains(cid),
                   !settings.hiddenFromDrawerIDs.contains(cid) else { continue }
 
-            // Skip apps that the user manually disabled in System Settings before BarKeep
             if settings.userPreDisabledIDs.contains(cid) && !settings.managedHiddenIDs.contains(cid) && !settings.pinnedBundleIDs.contains(cid) {
                 continue
             }
 
-            // Match to a currently running process
             var matchedApp: NSRunningApplication?
             for candidate in entry.allIdentifiers {
                 if let found = runningByKey[candidate] {
@@ -100,19 +161,16 @@ final class StatusItemScanner: ObservableObject {
                     break
                 }
             }
-            // Special prefix match for multi-daemon suites like Karabiner
             if matchedApp == nil, cid.hasPrefix("org.pqrs.Karabiner") {
                 matchedApp = allRunning.first { ($0.bundleIdentifier ?? "").hasPrefix("org.pqrs.Karabiner") }
             }
 
             guard let app = matchedApp else { continue }
-            seenCanonical.insert(cid)
+            seenIDs.insert(cid)
 
             let (displayName, appIcon) = Self.resolveDisplayMetadata(for: app, fallbackID: cid)
             let bestPos = entry.allIdentifiers.compactMap { ownerPos[$0] }.min() ?? 9000.0
             let isPinned = settings.pinnedBundleIDs.contains(cid)
-
-            // True iff BarKeep is hiding it (or ControlCenter currently disallows it)
             let isHidden = settings.managedHiddenIDs.contains(cid) || (!entry.isAllowed && store.temporarilyRevealedID != cid)
 
             discovered.append(
@@ -123,6 +181,10 @@ final class StatusItemScanner: ObservableObject {
                     name: displayName,
                     badgeLabel: nil,
                     icon: appIcon,
+                    isTemplateIcon: false,
+                    isSystemItem: false,
+                    settingsURLString: nil,
+                    launchAppPath: nil,
                     preferredPosition: bestPos,
                     isHiddenInFloatingBar: isHidden,
                     isPinned: isPinned
@@ -143,12 +205,16 @@ final class StatusItemScanner: ObservableObject {
         self.shownItems = discovered.filter { !$0.isHiddenInFloatingBar }
     }
 
-    // MARK: - Triggering an Item Clicked in the Floating Status Bar
+    // MARK: - Single-Click Trigger (Works for Both System Icons & Third-Party Apps!)
 
     func triggerItem(_ item: MenuBarItemInfo) {
         refreshPermissions()
 
-        // 1. If item is currently allowed in native bar, try AXExtrasMenuBar press directly first
+        if item.isSystemItem {
+            triggerSystemItem(item)
+            return
+        }
+
         if !item.isHiddenInFloatingBar || MenuBarLayoutStore.shared.temporarilyRevealedID == item.id {
             if pressAXMenuBarExtraIfAvailable(pid: item.pid) {
                 return
@@ -157,13 +223,8 @@ final class StatusItemScanner: ObservableObject {
             return
         }
 
-        // 2. Item is natively hidden (isAllowed=false).
-        // First try activating/opening its app window (works instantly for ~80% of apps: Claude, PicGo, QQ, Moom, Ollama, etc.)
         Self.openOrActivateOwningApp(pid: item.pid)
 
-        // 3. Check 0.24s later if a visible window opened for this app (or its outer bundle).
-        // If NO window opened, it is a pure menu-bar-popover-only utility (like Tailscale, Stats, MarketBar, CodexBar):
-        // temporarily reveal ONLY this single icon in the native top bar and pop its menu!
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) { [weak self] in
             guard let self = self else { return }
             if !Self.processHasVisibleStandardWindow(pid: item.pid, bundlePrefix: item.bundleIdentifier) {
@@ -177,12 +238,91 @@ final class StatusItemScanner: ObservableObject {
         }
     }
 
-    // MARK: - Open Target App's Preferences / Settings Window (Double-Click in Floating Bar)
+    private func triggerSystemItem(_ item: MenuBarItemInfo) {
+        // Temporarily reveal the system icon in the top bar for 14s so its native macOS ControlCenter panel can pop open!
+        let performRevealClick = { [weak self] in
+            guard let self = self else { return }
+            if item.pid > 0, self.pressSystemAXExtraMatching(item: item) {
+                return
+            }
+            if let appPath = item.launchAppPath, FileManager.default.fileExists(atPath: appPath) {
+                NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: appPath), configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
+                return
+            }
+            if let urlStr = item.settingsURLString, let url = URL(string: urlStr) {
+                NSWorkspace.shared.open(url)
+            }
+        }
+
+        if item.isHiddenInFloatingBar {
+            MenuBarLayoutStore.shared.temporarilyRevealItemInNativeBar(item.id, duration: 14.0) {
+                performRevealClick()
+            }
+        } else {
+            performRevealClick()
+        }
+    }
+
+    private func pressSystemAXExtraMatching(item: MenuBarItemInfo) -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        let axApp = AXUIElementCreateApplication(item.pid)
+        var extrasRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(axApp, "AXExtrasMenuBar" as CFString, &extrasRef) == .success,
+              let extrasBar = extrasRef else { return false }
+
+        var childrenRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(extrasBar as! AXUIElement, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+              let children = childrenRef as? [AXUIElement],
+              !children.isEmpty else { return false }
+
+        // Match by AXIdentifier / AXDescription / AXTitle for multi-item hosts like ControlCenter
+        let matchKeywords: [String] = {
+            switch item.id {
+            case "system:6": return ["wifi", "wi-fi", "无线局域网"]
+            case "system:1": return ["bluetooth", "蓝牙"]
+            case "system:5": return ["sound", "volume", "声音", "音量"]
+            case "system:0": return ["battery", "电池"]
+            case "system:7": return ["mirror", "镜像"]
+            case "system:3": return ["display", "显示器"]
+            case "system:4": return ["keyboard", "键盘"]
+            case "system:8": return ["bento", "control center", "控制中心"]
+            case "system:2": return ["clock", "时钟", ":"]
+            default: return []
+            }
+        }()
+
+        if !matchKeywords.isEmpty {
+            for child in children {
+                let desc = (Self.axString(child, kAXDescriptionAttribute as CFString) ?? "")
+                    + " " + (Self.axString(child, kAXTitleAttribute as CFString) ?? "")
+                    + " " + (Self.axString(child, kAXIdentifierAttribute as CFString) ?? "")
+                let lower = desc.lowercased()
+                if matchKeywords.contains(where: { lower.contains($0) }) {
+                    if AXUIElementPerformAction(child, kAXPressAction as CFString) == .success {
+                        return true
+                    }
+                }
+            }
+        } else if let first = children.first {
+            // Dedicated process like TextInputMenuAgent, PasswordsMenuBarExtra, WeatherMenu
+            if AXUIElementPerformAction(first, kAXPressAction as CFString) == .success {
+                return true
+            }
+        }
+        return false
+    }
+
+    // MARK: - Double-Click Open Settings (System Settings Pane for System Icons, App Preferences for Apps!)
 
     func openAppSettings(_ item: MenuBarItemInfo) {
+        if let settingsURLString = item.settingsURLString,
+           let url = URL(string: settingsURLString) {
+            NSWorkspace.shared.open(url)
+            return
+        }
+
         refreshPermissions()
 
-        // Special case: Karabiner-Elements dedicated settings app
         if item.id.hasPrefix("org.pqrs.Karabiner") || item.bundleIdentifier.hasPrefix("org.pqrs.Karabiner") {
             let karabinerURL = URL(fileURLWithPath: "/Applications/Karabiner-Elements.app")
             if FileManager.default.fileExists(atPath: karabinerURL.path) {
@@ -197,14 +337,11 @@ final class StatusItemScanner: ObservableObject {
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) { [weak self] in
             guard let self = self else { return }
-            // 1. Try invoking "Settings… / Preferences… / 设置… / 偏好设置…" directly in the app's menu bar via AX
             if self.pressAppSettingsMenuItemViaAX(pid: item.pid) {
                 return
             }
-            // 2. Try posting standard macOS ⌘, (Command + Comma) shortcut to the activated app
             Self.postCommandCommaShortcut()
 
-            // 3. If still no window (e.g. pure menu-bar-only app whose settings live inside its status bar menu), reveal its status item
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
                 if !Self.processHasVisibleStandardWindow(pid: item.pid, bundlePrefix: item.bundleIdentifier) {
                     MenuBarLayoutStore.shared.temporarilyRevealItemInNativeBar(item.id, duration: 15.0) { [weak self] in
@@ -237,7 +374,6 @@ final class StatusItemScanner: ObservableObject {
               let topItems = topItemsRef as? [AXUIElement],
               topItems.count > 1 else { return false }
 
-        // Index 1 is the Application menu (e.g. "Claude", "PicGo", "Stats") where Settings/Preferences lives
         let appMenuBarItem = topItems[1]
         var subMenusRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(appMenuBarItem, kAXChildrenAttribute as CFString, &subMenusRef) == .success,
@@ -268,7 +404,6 @@ final class StatusItemScanner: ObservableObject {
     }
 
     private static func postCommandCommaShortcut() {
-        // kVK_ANSI_Comma = 0x2B (43)
         guard let src = CGEventSource(stateID: .hidSystemState),
               let keyDown = CGEvent(keyboardEventSource: src, virtualKey: 0x2B, keyDown: true),
               let keyUp = CGEvent(keyboardEventSource: src, virtualKey: 0x2B, keyDown: false) else { return }
@@ -290,8 +425,7 @@ final class StatusItemScanner: ObservableObject {
               let children = childrenRef as? [AXUIElement],
               let first = children.first else { return false }
 
-        let err = AXUIElementPerformAction(first, kAXPressAction as CFString)
-        if err == .success {
+        if AXUIElementPerformAction(first, kAXPressAction as CFString) == .success {
             return true
         }
         if let frame = Self.axFrame(of: first), frame.width > 2, frame.minX > 2 {
@@ -301,11 +435,28 @@ final class StatusItemScanner: ObservableObject {
         return false
     }
 
+    private static func makeSystemItemIcon(spec: SystemStatusItemSpec) -> (NSImage, Bool) {
+        if let appPath = spec.appBundleIconPath, FileManager.default.fileExists(atPath: appPath) {
+            return (NSWorkspace.shared.icon(forFile: appPath), false)
+        }
+        let cfg = NSImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+        if let sym = NSImage(systemSymbolName: spec.sfSymbol, accessibilityDescription: spec.name)?.withSymbolConfiguration(cfg) {
+            sym.isTemplate = true
+            return (sym, true)
+        }
+        return (NSImage(systemSymbolName: "gearshape", accessibilityDescription: spec.name) ?? NSImage(), true)
+    }
+
+    private static func axString(_ el: AXUIElement, _ attr: CFString) -> String? {
+        var ref: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, attr, &ref) == .success else { return nil }
+        return ref as? String
+    }
+
     private static func processHasVisibleStandardWindow(pid: pid_t, bundlePrefix: String) -> Bool {
         guard let infoList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return false
         }
-        // Also match sibling processes of the same outer app (e.g. ChatGPTHelper -> ChatGPT Classic)
         var candidatePIDs: Set<pid_t> = [pid]
         if let app = NSRunningApplication(processIdentifier: pid),
            let outerURL = enclosingAppBundleURL(for: app),

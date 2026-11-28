@@ -24,23 +24,18 @@ final class MenuBarLayoutStore {
     private var frameworksLoaded: Bool = false
     private var cachedTrackedEntries: [TrackedRegistryEntry] = []
 
-    /// Registry ID temporarily revealed in the native menu bar so a menu-only popover app can anchor its menu
+    /// ID temporarily revealed in the native menu bar so a hidden app or system icon can pop its menu
     private(set) var temporarilyRevealedID: String?
     private var tempRehideTimer: Timer?
 
-    private let alwaysAllowedSystemBundles: [String] = [
+    /// Core system daemons that must always remain permitted unless explicitly associated with a user-hidden system item
+    private let coreUnrestrictedSystemBundles: [String] = [
         "io.github.yoyolikescici.barkeep",
         "BarKeep",
         "com.apple.controlcenter",
-        "com.apple.systemuiserver",
         "com.apple.MenuBarAgent",
-        "com.apple.TextInputMenuAgent",
-        "com.apple.Passwords",
-        "com.apple.Passwords.MenuBarExtra",
         "com.apple.Spotlight",
         "com.apple.Siri",
-        "com.apple.weather.menu",
-        "com.apple.SSMenuAgent",
         "com.apple.screencaptureui",
         "com.apple.accessoryaccess.uiagent",
         "com.apple.ScriptMonitor"
@@ -75,7 +70,7 @@ final class MenuBarLayoutStore {
         cachedTrackedEntries.removeAll()
     }
 
-    // MARK: - Reading MenuBarAgent Positions (Right-to-Left Order)
+    // MARK: - Reading MenuBarAgent Positions
 
     func readPreferredPositions() -> [String: Double] {
         CFPreferencesAppSynchronize(menuBarAgentDomain)
@@ -103,7 +98,13 @@ final class MenuBarLayoutStore {
         return [:]
     }
 
-    // MARK: - Reading ControlCenter Tracked Entries (Read-Only after v4 Migration)
+    func readControlCenterDefaults() -> [String: Any] {
+        CFPreferencesAppSynchronize("com.apple.controlcenter" as CFString)
+        let path = ("~/Library/Preferences/com.apple.controlcenter.plist" as NSString).expandingTildeInPath
+        return (NSDictionary(contentsOfFile: path) as? [String: Any]) ?? [:]
+    }
+
+    // MARK: - Reading ControlCenter Tracked Entries
 
     private func exportGroupPlistData() -> Data? {
         let proc = Process()
@@ -153,7 +154,7 @@ final class MenuBarLayoutStore {
         return entries
     }
 
-    // MARK: - Startup Initialization & One-Time Clean Migration from v3 Plist Mode -> v4 Zero-Flicker Live Assertion
+    // MARK: - Startup Initialization
 
     func initializeNativeVisibilityOnLaunch() {
         let settings = AppSettings.shared
@@ -186,17 +187,13 @@ final class MenuBarLayoutStore {
             settings.hasInitializedNativeHideV3 = true
             settings.hasMigratedToLiveAssertionV4 = true
         } else if !settings.hasMigratedToLiveAssertionV4 {
-            restoreV3ControlCenterPlistOnce()
-            invalidateEntriesCache()
-            _ = readTrackedEntries(forceRefresh: true)
             settings.hasMigratedToLiveAssertionV4 = true
         }
 
-        // Apply zero-flicker live in-memory assertion!
         applyLiveVisibilityAssertion()
     }
 
-    // MARK: - Zero-Flicker Live Visibility Updates via MBAssessmentModeAssertion
+    // MARK: - Zero-Flicker Live Visibility Updates (Both Apps & System Icons!)
 
     func setItemHiddenInFloatingBar(_ canonicalID: String, hidden: Bool, completion: (() -> Void)? = nil) {
         let settings = AppSettings.shared
@@ -219,14 +216,18 @@ final class MenuBarLayoutStore {
     }
 
     func hideAllExceptRightmost(keepCount: Int, items: [MenuBarItemInfo], completion: (() -> Void)? = nil) {
-        let sorted = items.sorted { $0.preferredPosition < $1.preferredPosition }
-        var newHidden = Set<String>()
-        for (idx, item) in sorted.enumerated() {
+        let settings = AppSettings.shared
+        // Preserve user's explicit system item choices while batch-curating third-party apps
+        var newHidden = settings.managedHiddenIDs.filter { id in
+            id.hasPrefix("system:") || SystemMenuBarCatalog.spec(for: id) != nil
+        }
+        let thirdPartySorted = items.filter { !$0.isSystemItem }.sorted { $0.preferredPosition < $1.preferredPosition }
+        for (idx, item) in thirdPartySorted.enumerated() {
             if idx >= keepCount && item.id != "io.github.yoyolikescici.barkeep" {
                 newHidden.insert(item.id)
             }
         }
-        AppSettings.shared.managedHiddenIDs = newHidden
+        settings.managedHiddenIDs = newHidden
         temporarilyRevealedID = nil
         applyLiveVisibilityAssertion()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
@@ -245,14 +246,13 @@ final class MenuBarLayoutStore {
         }
     }
 
-    // MARK: - Instant Zero-Flicker Peek for Pure Menu-Bar-Only Popover Apps
+    // MARK: - Instant Zero-Flicker Peek for Hidden App or System Icon
 
     func temporarilyRevealItemInNativeBar(_ canonicalID: String, duration: TimeInterval = 14.0, ready: @escaping () -> Void) {
         tempRehideTimer?.invalidate()
         temporarilyRevealedID = canonicalID
         applyLiveVisibilityAssertion()
 
-        // Only needs ~60ms for MenuBarAgent to reveal the single item live (no daemon restart!)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
             ready()
         }
@@ -285,7 +285,6 @@ final class MenuBarLayoutStore {
         let settings = AppSettings.shared
         let hiddenIDs = settings.managedHiddenIDs
 
-        // If nothing is hidden by BarKeep, simply drop the assertion so everything shows unrestricted!
         if hiddenIDs.isEmpty {
             invalidateObject(activeAssertion)
             activeAssertion = nil
@@ -297,8 +296,8 @@ final class MenuBarLayoutStore {
             return
         }
 
-        let allowedBundles = computeAllowedBundleIdentifiers(hiddenCanonicalIDs: hiddenIDs)
-        let allowedSystemItems = (0..<255).map { NSNumber(value: $0) } as NSArray
+        let allowedSystemItems = computeAllowedSystemItemNumbers(hiddenCanonicalIDs: hiddenIDs) as NSArray
+        let allowedBundles = computeAllowedBundleIdentifiers(hiddenCanonicalIDs: hiddenIDs) as NSArray
 
         let cfgSel = NSSelectorFromString("initWithAllowedSystemItems:allowedBundleIdentifiers:")
         guard let cfgMethod = class_getInstanceMethod(cfgCls, cfgSel) else { return }
@@ -308,7 +307,7 @@ final class MenuBarLayoutStore {
             cfgCls.alloc() as AnyObject,
             cfgSel,
             allowedSystemItems,
-            allowedBundles as NSArray
+            allowedBundles
         )
 
         let initSel = NSSelectorFromString("init")
@@ -326,8 +325,6 @@ final class MenuBarLayoutStore {
         let previousAssertion = self.activeAssertion
         self.activeAssertion = newAssertion
 
-        // Invalidate previous and immediately activate updated configuration on the same runloop turn
-        // so MenuBarAgent coalesces them in a single seamless frame without any menu bar blanking!
         invalidateObject(previousAssertion)
 
         let completion: CompletionBlock = { _ in }
@@ -344,15 +341,40 @@ final class MenuBarLayoutStore {
         unsafeBitCast(invImp, to: InvFn.self)(obj, invSel)
     }
 
+    /// Computes allowed MBSystemItemIdentifier enum values (0..254), omitting any user-hidden system:<index> items!
+    private func computeAllowedSystemItemNumbers(hiddenCanonicalIDs: Set<String>) -> [NSNumber] {
+        var omittedIndices = Set<Int>()
+        for spec in SystemMenuBarCatalog.allSpecs {
+            if let enumIdx = spec.assessmentEnumIndex,
+               hiddenCanonicalIDs.contains(spec.id),
+               temporarilyRevealedID != spec.id {
+                omittedIndices.insert(enumIdx)
+            }
+        }
+        return (0..<255).compactMap { idx in
+            omittedIndices.contains(idx) ? nil : NSNumber(value: idx)
+        }
+    }
+
     private func computeAllowedBundleIdentifiers(hiddenCanonicalIDs: Set<String>) -> [String] {
-        var allowed = Set<String>(alwaysAllowedSystemBundles)
+        var allowed = Set<String>(coreUnrestrictedSystemBundles)
         if let ownBundle = Bundle.main.bundleIdentifier {
             allowed.insert(ownBundle)
         }
 
-        let entries = readTrackedEntries()
         var explicitlyHiddenIdentifiers = Set<String>()
 
+        // 1. Check bundle-backed system items (Input Source, Passwords, Weather, TimeMachine, ScreenSharing)
+        for spec in SystemMenuBarCatalog.allSpecs where !spec.associatedBundles.isEmpty {
+            if hiddenCanonicalIDs.contains(spec.id) && temporarilyRevealedID != spec.id {
+                explicitlyHiddenIdentifiers.formUnion(spec.associatedBundles)
+            } else {
+                allowed.formUnion(spec.associatedBundles)
+            }
+        }
+
+        // 2. Check third-party & tracked registry entries
+        let entries = readTrackedEntries()
         for entry in entries {
             let isEntryHidden = hiddenCanonicalIDs.contains(entry.canonicalID) && (entry.canonicalID != temporarilyRevealedID)
             if isEntryHidden {
@@ -360,13 +382,14 @@ final class MenuBarLayoutStore {
                 explicitlyHiddenIdentifiers.insert(entry.canonicalID)
             } else if entry.isAllowed || entry.canonicalID == temporarilyRevealedID {
                 for id in entry.allIdentifiers where !id.hasPrefix("file://") && !id.hasPrefix("/") {
-                    allowed.insert(id)
+                    if !explicitlyHiddenIdentifiers.contains(id) {
+                        allowed.insert(id)
+                    }
                 }
             }
         }
 
-        // Also inspect all running processes so helper processes of allowed apps (or newly launched apps) are included,
-        // while helper processes of hidden apps (like Karabiner or Gemini helpers) are excluded!
+        // 3. Include running processes unless they belong to an explicitly hidden app or hidden system item
         for app in NSWorkspace.shared.runningApplications {
             let bid = app.bundleIdentifier ?? ""
             let exeName = app.executableURL?.lastPathComponent ?? ""
@@ -398,65 +421,6 @@ final class MenuBarLayoutStore {
 
         return Array(allowed)
     }
-
-    // MARK: - One-Time Cleanup of v3 ControlCenter Plist Edits
-
-    private func restoreV3ControlCenterPlistOnce() {
-        guard let data = exportGroupPlistData(),
-              let topMutable = try? PropertyListSerialization.propertyList(
-                  from: data,
-                  options: [.mutableContainersAndLeaves],
-                  format: nil
-              ) as? NSMutableDictionary,
-              let blob = topMutable["trackedApplications"] as? Data,
-              let innerMutable = try? PropertyListSerialization.propertyList(
-                  from: blob,
-                  options: [.mutableContainersAndLeaves],
-                  format: nil
-              ) as? NSMutableArray else { return }
-
-        let preDisabled = AppSettings.shared.userPreDisabledIDs
-        var modified = false
-        var idx = 0
-        while idx + 1 < innerMutable.count {
-            if let keyDict = innerMutable[idx] as? NSDictionary,
-               let valDict = innerMutable[idx + 1] as? NSMutableDictionary,
-               let cid = Self.extractIdentifiers(keyDict: keyDict, valDict: valDict).canonical {
-                let shouldBeAllowedInSystem = !preDisabled.contains(cid)
-                let cur = (valDict["isAllowed"] as? Bool) ?? true
-                if cur != shouldBeAllowedInSystem {
-                    valDict["isAllowed"] = shouldBeAllowedInSystem
-                    modified = true
-                }
-            }
-            idx += 2
-        }
-
-        guard modified,
-              let newInner = try? PropertyListSerialization.data(fromPropertyList: innerMutable, format: .binary, options: 0) else { return }
-        topMutable["trackedApplications"] = newInner
-        guard let newTop = try? PropertyListSerialization.data(fromPropertyList: topMutable, format: .binary, options: 0) else { return }
-
-        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("barkeep_migrate_v4.plist")
-        if (try? newTop.write(to: tempURL, options: .atomic)) != nil {
-            defer { try? FileManager.default.removeItem(at: tempURL) }
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
-            proc.arguments = ["import", groupPlistPath, tempURL.path]
-            try? proc.run()
-            proc.waitUntilExit()
-
-            // One final reload of MenuBarAgent so ControlCenter registry returns to normal once and for all
-            let killProc = Process()
-            killProc.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
-            killProc.arguments = ["-9", "MenuBarAgent"]
-            try? killProc.run()
-            killProc.waitUntilExit()
-            Thread.sleep(forTimeInterval: 0.45)
-        }
-    }
-
-    // MARK: - Identifier Extraction
 
     static func extractIdentifiers(keyDict: NSDictionary, valDict: NSDictionary) -> (canonical: String?, all: Set<String>) {
         var canonical: String?

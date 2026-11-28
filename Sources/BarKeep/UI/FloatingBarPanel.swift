@@ -416,18 +416,30 @@ private struct FloatingBarIconButton: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.21, execute: work)
             }
         } label: {
-            Image(nsImage: item.icon)
-                .resizable()
-                .interpolation(.high)
-                .aspectRatio(contentMode: .fit)
-                .frame(width: iconSize, height: iconSize)
-                .padding(.horizontal, 5)
-                .frame(height: 28)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(isHovered ? Color.primary.opacity(0.14) : Color.clear)
-                )
-                .contentShape(Rectangle())
+            Group {
+                if item.isTemplateIcon {
+                    Image(nsImage: item.icon)
+                        .renderingMode(.template)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: iconSize - 3, height: iconSize - 3)
+                        .foregroundStyle(.primary)
+                } else {
+                    Image(nsImage: item.icon)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: iconSize, height: iconSize)
+                }
+            }
+            .padding(.horizontal, 5)
+            .frame(height: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isHovered ? Color.primary.opacity(0.14) : Color.clear)
+            )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help("\(item.name)（单击打开 · 双击打开配置页 · 右键更多）")
