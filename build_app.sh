@@ -22,8 +22,8 @@ cp "Resources/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 cp "Resources/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 chmod +x "$APP_BUNDLE/Contents/MacOS/BarKeep"
 
-echo "==> [4/4] 进行本地签名..."
-codesign --force --deep --sign - "$APP_BUNDLE"
+echo "==> [4/4] 绑定 Bundle ID 进行本地签名..."
+codesign --force --deep --identifier "io.github.yoyolikescici.barkeep" --sign - "$APP_BUNDLE"
 
 echo "✅ 构建完成：$SCRIPT_DIR/$APP_BUNDLE"
 

@@ -37,10 +37,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotKeys.registerDefaultHotKeys()
 
         StatusItemScanner.shared.scanRunningMenuApps()
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-            FloatingBarController.shared.show(at: manager.primaryPillAnchorPoint)
-        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

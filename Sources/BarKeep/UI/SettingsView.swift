@@ -382,7 +382,7 @@ private struct AppearanceSpacingTab: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                GroupBox("顶部主开关图标样式与位置（也可直接在顶部状态栏按住图标左右拖动！）") {
+                GroupBox("顶部状态栏主图标样式") {
                     VStack(alignment: .leading, spacing: 10) {
                         Picker("主控制图标样式：", selection: $settings.iconPreset) {
                             ForEach(ToggleIconPreset.allCases) { preset in
@@ -390,31 +390,7 @@ private struct AppearanceSpacingTab: View {
                             }
                         }
 
-                        HStack {
-                            let isCurrentNotched = MenuBarManager.shared.currentMenuBarScreen.map { ScreenBarGeometry(screen: $0).hasNotch } ?? false
-                            Text(isCurrentNotched ? "刘海屏图标距右距离：" : "标准屏图标距右距离：")
-                            Slider(value: Binding(
-                                get: { isCurrentNotched ? settings.pillOffsetNotched : settings.pillOffsetStandard },
-                                set: { newVal in
-                                    if isCurrentNotched {
-                                        settings.useCustomPillNotched = true
-                                        settings.pillOffsetNotched = newVal
-                                    } else {
-                                        settings.useCustomPillStandard = true
-                                        settings.pillOffsetStandard = newVal
-                                    }
-                                    MenuBarManager.shared.repositionAllPills()
-                                }
-                            ), in: 60...1500, step: 10)
-                            Text("\(Int(isCurrentNotched ? settings.pillOffsetNotched : settings.pillOffsetStandard)) pt")
-                                .font(.system(size: 12, design: .monospaced))
-                                .frame(width: 65, alignment: .trailing)
-                            Button("自动避让对齐") {
-                                MenuBarManager.shared.resetPillToAutoPositionForCurrentScreen()
-                            }
-                            .controlSize(.small)
-                        }
-                        Text("提示：有刘海屏与无刘海屏的位置独立记忆互不干扰；拖动经过摄像头刘海区域时会自动磁吸跨过刘海，绝不被遮挡。")
+                        Text("提示：BarKeep 使用 macOS 原生状态栏图标排版，由系统自动流式对齐，绝不与其他图标重叠；如需调整它在状态栏中的前后顺序，和系统原生图标一样按住 ⌘ Command 键左右拖动即可。")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }
