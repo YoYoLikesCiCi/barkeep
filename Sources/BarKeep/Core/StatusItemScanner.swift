@@ -192,8 +192,17 @@ final class StatusItemScanner: ObservableObject {
             )
         }
 
+        let customOrderIndex: [String: Int] = Dictionary(
+            uniqueKeysWithValues: settings.customFloatingOrderIDs.enumerated().map { ($1, $0) }
+        )
+
         discovered.sort { lhs, rhs in
             if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
+            let lhsRank = customOrderIndex[lhs.id]
+            let rhsRank = customOrderIndex[rhs.id]
+            if let l = lhsRank, let r = rhsRank, l != r { return l < r }
+            if lhsRank != nil && rhsRank == nil { return true }
+            if lhsRank == nil && rhsRank != nil { return false }
             if abs(lhs.preferredPosition - rhs.preferredPosition) > 0.5 {
                 return lhs.preferredPosition < rhs.preferredPosition
             }

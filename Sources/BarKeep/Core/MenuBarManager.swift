@@ -114,7 +114,13 @@ final class MenuBarManager: NSObject, ObservableObject {
     // MARK: - Native Status Item Click, Double-Click & Right-Click
 
     @objc private func handleStatusButtonClick(_ sender: NSStatusBarButton) {
-        let clickPoint = NSEvent.mouseLocation
+        let clickPoint: NSPoint = {
+            if let win = sender.window, win.frame.width > 0, win.frame.minX > 4 {
+                let geom = ScreenBarGeometry.geometry(containing: win.frame.origin)
+                return NSPoint(x: win.frame.midX, y: geom.floatingBarTopAnchorY)
+            }
+            return NSEvent.mouseLocation
+        }()
 
         guard let event = NSApp.currentEvent else {
             onRequestToggleFloatingBar?(clickPoint)
@@ -154,13 +160,17 @@ final class MenuBarManager: NSObject, ObservableObject {
     func presentContextMenu() {
         let menu = NSMenu()
 
-        let barTitle = isFloatingBarOpen ? "收起下方浮动状态栏" : "弹出下方浮动状态栏"
+        let barTitle = isFloatingBarOpen ? "收起下方浮动面板" : "弹出下方多行浮动面板"
         let toggleBarItem = NSMenuItem(title: barTitle, action: #selector(menuToggleFloatingBar), keyEquivalent: "b")
         toggleBarItem.keyEquivalentModifierMask = [.control, .option]
         toggleBarItem.target = self
         menu.addItem(toggleBarItem)
 
-        let curateItem = NSMenuItem(title: "管理顶部常驻 / 浮动栏图标...", action: #selector(menuOpenIconAllocator), keyEquivalent: "")
+        let customizeItem = NSMenuItem(title: "实时定制浮动面板布局与行列...", action: #selector(menuCustomizeFloatingBar), keyEquivalent: "")
+        customizeItem.target = self
+        menu.addItem(customizeItem)
+
+        let curateItem = NSMenuItem(title: "管理顶部常驻 / 浮动面板图标...", action: #selector(menuOpenIconAllocator), keyEquivalent: "")
         curateItem.target = self
         menu.addItem(curateItem)
 
@@ -191,7 +201,11 @@ final class MenuBarManager: NSObject, ObservableObject {
     }
 
     @objc private func menuToggleFloatingBar() {
-        onRequestToggleFloatingBar?(NSEvent.mouseLocation)
+        onRequestToggleFloatingBar?(primaryPillAnchorPoint ?? NSEvent.mouseLocation)
+    }
+
+    @objc private func menuCustomizeFloatingBar() {
+        FloatingBarController.shared.showWithCustomizer(at: primaryPillAnchorPoint ?? NSEvent.mouseLocation)
     }
 
     @objc private func menuOpenIconAllocator() {
@@ -239,7 +253,7 @@ final class MenuBarManager: NSObject, ObservableObject {
             let delta = abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) ? event.scrollingDeltaX : event.scrollingDeltaY
             if abs(delta) > 2.5, Date().timeIntervalSince(self.lastScrollTime) > 0.35 {
                 self.lastScrollTime = Date()
-                self.onRequestToggleFloatingBar?(NSEvent.mouseLocation)
+                self.onRequestToggleFloatingBar?(self.primaryPillAnchorPoint ?? NSEvent.mouseLocation)
             }
             return event
         }

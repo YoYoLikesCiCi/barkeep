@@ -17,9 +17,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, ObservableObje
             let contentView = SettingsRootView()
             let hosting = NSHostingController(rootView: contentView)
             let win = NSWindow(contentViewController: hosting)
-            win.title = "BarKeep — 浮动状态栏管理设置"
+            win.title = "BarKeep — 多行浮动面板与菜单栏管理设置"
             win.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-            win.setContentSize(NSSize(width: 690, height: 540))
+            win.setContentSize(NSSize(width: 720, height: 610))
             win.center()
             win.isReleasedWhenClosed = false
             win.delegate = self
@@ -38,13 +38,13 @@ struct SettingsRootView: View {
         TabView(selection: $windowController.selectedTab) {
             FloatingBarSettingsTab()
                 .tabItem {
-                    Label("浮动状态栏", systemImage: "menubar.dock.rectangle")
+                    Label("浮动面板定制", systemImage: "square.grid.3x2.fill")
                 }
                 .tag(0)
 
             IconAllocatorTab()
                 .tabItem {
-                    Label("图标显隐分配", systemImage: "arrow.up.arrow.down.square")
+                    Label("图标显隐与排序", systemImage: "arrow.up.arrow.down.square")
                 }
                 .tag(1)
 
@@ -61,27 +61,56 @@ struct SettingsRootView: View {
                 .tag(3)
         }
         .padding(16)
-        .frame(minWidth: 670, minHeight: 520)
+        .frame(minWidth: 690, minHeight: 560)
     }
 }
 
-// MARK: - Tab 1: Floating Bar Settings & Quick Presets
+// MARK: - Tab 1: Multi-Row Floating Panel Customization & Quick Presets
 
 private struct FloatingBarSettingsTab: View {
     @ObservedObject private var settings = AppSettings.shared
     @ObservedObject private var scanner = StatusItemScanner.shared
 
+    private var columnsBinding: Binding<Double> {
+        Binding(
+            get: { Double(settings.floatingGridColumns) },
+            set: {
+                settings.floatingGridColumns = Int($0.rounded())
+                FloatingBarController.shared.updatePanelFrame()
+            }
+        )
+    }
+
+    private var maxRowsBinding: Binding<Double> {
+        Binding(
+            get: { Double(settings.floatingMaxVisibleRows) },
+            set: {
+                settings.floatingMaxVisibleRows = Int($0.rounded())
+                FloatingBarController.shared.updatePanelFrame()
+            }
+        )
+    }
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 14) {
                 GroupBox {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Label("原生级隐藏 + 正下方浮动状态栏（双显示器完美同步）", systemImage: "sparkles")
+                            Label("多行就近弹出面板 + 原生零闪烁收纳", systemImage: "sparkles")
                                 .font(.system(size: 13.5, weight: .semibold))
                             Spacer()
-                            Button("弹出浮动状态栏预览") {
-                                FloatingBarController.shared.show()
+                            Button("弹出并开启实时定制栏") {
+                                FloatingBarController.shared.showWithCustomizer(
+                                    at: MenuBarManager.shared.primaryPillAnchorPoint
+                                )
+                            }
+                            .controlSize(.small)
+
+                            Button("弹出浮动面板预览") {
+                                FloatingBarController.shared.show(
+                                    at: MenuBarManager.shared.primaryPillAnchorPoint
+                                )
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
@@ -94,20 +123,20 @@ private struct FloatingBarSettingsTab: View {
                                 .padding(.vertical, 5)
                                 .background(Color.green.opacity(0.15), in: Capsule())
 
-                            Label("已从顶部隐藏并收入浮动栏：\(scanner.hiddenItems.count) 个", systemImage: "tray.and.arrow.down.fill")
+                            Label("已收纳至浮动面板：\(scanner.hiddenItems.count) 个", systemImage: "square.grid.3x2.fill")
                                 .font(.system(size: 12, weight: .medium))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
                                 .background(Color.accentColor.opacity(0.18), in: Capsule())
                         }
 
-                        Text("一键批量精简预设（按你当前从右到左的图标顺序保留最右侧常用图标，其余全部从原生状态栏彻底隐藏并放入下方浮动栏）：")
+                        Text("一键批量精简预设（保留顶部最右侧常用图标，其余彻底隐藏并放入下方多行浮动面板）：")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
 
                         HStack(spacing: 10) {
                             if ScreenBarGeometry.anyScreenHasNotch {
-                                Button("刘海屏专属（顶部仅留最右 3 个应用）") {
+                                Button("刘海屏专属（仅留最右 3 个）") {
                                     MenuBarLayoutStore.shared.hideAllExceptRightmost(keepCount: 3, items: scanner.allItems) {
                                         scanner.scanRunningMenuApps()
                                     }
@@ -116,21 +145,21 @@ private struct FloatingBarSettingsTab: View {
                                 .controlSize(.small)
                             }
 
-                            Button("极简（留最右 4 个应用）") {
+                            Button("极简（留最右 4 个）") {
                                 MenuBarLayoutStore.shared.hideAllExceptRightmost(keepCount: 4, items: scanner.allItems) {
                                     scanner.scanRunningMenuApps()
                                 }
                             }
                             .controlSize(.small)
 
-                            Button("适中（留最右 7 个应用）") {
+                            Button("适中（留最右 7 个）") {
                                 MenuBarLayoutStore.shared.hideAllExceptRightmost(keepCount: 7, items: scanner.allItems) {
                                     scanner.scanRunningMenuApps()
                                 }
                             }
                             .controlSize(.small)
 
-                            Button("宽松（留最右 11 个应用）") {
+                            Button("宽松（留最右 11 个）") {
                                 MenuBarLayoutStore.shared.hideAllExceptRightmost(keepCount: 11, items: scanner.allItems) {
                                     scanner.scanRunningMenuApps()
                                 }
@@ -150,33 +179,118 @@ private struct FloatingBarSettingsTab: View {
                     .padding(6)
                 }
 
-                GroupBox("浮动状态栏位置、尺寸与交互") {
+                GroupBox {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Text("浮动栏距离顶部原生状态栏间距：")
-                                .frame(width: 220, alignment: .leading)
+                            Text("多行网格布局、就近弹出对齐与外观定制")
+                                .font(.system(size: 12.5, weight: .semibold))
+                            Spacer()
+                            Button("恢复默认布局参数") {
+                                settings.resetFloatingLayoutDefaults()
+                                FloatingBarController.shared.updatePanelFrame()
+                            }
+                            .controlSize(.small)
+                        }
+
+                        HStack {
+                            Text("面板布局样式：")
+                                .frame(width: 170, alignment: .leading)
+                            Picker("", selection: $settings.floatingLayoutStyle) {
+                                ForEach(FloatingLayoutStyle.allCases) { style in
+                                    Label(style.label, systemImage: style.iconName).tag(style)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                        }
+
+                        HStack {
+                            Text("就近弹出位置与对齐：")
+                                .frame(width: 170, alignment: .leading)
+                            Picker("", selection: $settings.floatingAnchorAlignment) {
+                                ForEach(FloatingAnchorAlignment.allCases) { align in
+                                    Text(align.label).tag(align)
+                                }
+                            }
+                        }
+
+                        if settings.floatingLayoutStyle != .singleRow {
+                            HStack {
+                                Text("每行图标个数（列数）：")
+                                    .frame(width: 170, alignment: .leading)
+                                Slider(value: columnsBinding, in: 3...12, step: 1)
+                                Text("\(settings.floatingGridColumns) 列")
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .frame(width: 60, alignment: .trailing)
+                            }
+
+                            HStack {
+                                Text("单页最大可见行数：")
+                                    .frame(width: 170, alignment: .leading)
+                                Slider(value: maxRowsBinding, in: 2...10, step: 1)
+                                Text("\(settings.floatingMaxVisibleRows) 行")
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .frame(width: 60, alignment: .trailing)
+                            }
+                        }
+
+                        HStack {
+                            Text("内部图标尺寸：")
+                                .frame(width: 170, alignment: .leading)
+                            Slider(value: $settings.floatingBarIconSize, in: 16...32, step: 1) { _ in
+                                FloatingBarController.shared.updatePanelFrame()
+                            }
+                            Text("\(Int(settings.floatingBarIconSize)) px")
+                                .font(.system(size: 12, design: .monospaced))
+                                .frame(width: 60, alignment: .trailing)
+                        }
+
+                        HStack {
+                            Text("图标行列间距：")
+                                .frame(width: 170, alignment: .leading)
+                            Slider(value: $settings.floatingCellSpacing, in: 2...16, step: 1) { _ in
+                                FloatingBarController.shared.updatePanelFrame()
+                            }
+                            Text("\(Int(settings.floatingCellSpacing)) pt")
+                                .font(.system(size: 12, design: .monospaced))
+                                .frame(width: 60, alignment: .trailing)
+                        }
+
+                        HStack {
+                            Text("距离顶部状态栏间隙：")
+                                .frame(width: 170, alignment: .leading)
                             Slider(value: $settings.floatingBarGapFromTop, in: 1...18, step: 1) { _ in
                                 FloatingBarController.shared.updatePanelFrame()
                             }
                             Text("\(Int(settings.floatingBarGapFromTop)) pt")
                                 .font(.system(size: 12, design: .monospaced))
-                                .frame(width: 55, alignment: .trailing)
+                                .frame(width: 60, alignment: .trailing)
                         }
 
                         HStack {
-                            Text("浮动栏内部图标尺寸：")
-                                .frame(width: 220, alignment: .leading)
-                            Slider(value: $settings.floatingBarIconSize, in: 16...26, step: 1) { _ in
-                                FloatingBarController.shared.updatePanelFrame()
-                            }
-                            Text("\(Int(settings.floatingBarIconSize)) px")
+                            Text("面板圆角弧度：")
+                                .frame(width: 170, alignment: .leading)
+                            Slider(value: $settings.floatingCornerRadius, in: 6...22, step: 1)
+                            Text("\(Int(settings.floatingCornerRadius)) pt")
                                 .font(.system(size: 12, design: .monospaced))
-                                .frame(width: 55, alignment: .trailing)
+                                .frame(width: 60, alignment: .trailing)
                         }
 
+                        if settings.floatingLayoutStyle != .singleRow {
+                            Divider()
+                            HStack(spacing: 18) {
+                                Toggle("将第三方应用与 macOS 系统图标分区显示", isOn: $settings.floatingGroupSystemItems)
+                                Toggle("显示面板底部状态与快捷按钮栏", isOn: $settings.floatingShowBottomToolbar)
+                            }
+                        }
+                    }
+                    .padding(6)
+                }
+
+                GroupBox("交互与自动启动") {
+                    VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Text("无操作自动收起浮动栏延迟：")
-                                .frame(width: 220, alignment: .leading)
+                            Text("无操作自动收起延迟：")
+                                .frame(width: 170, alignment: .leading)
                             Slider(value: $settings.autoHideDelay, in: 0...30, step: 1)
                             Text(settings.autoHideDelay == 0 ? "不自动收起" : "\(Int(settings.autoHideDelay)) 秒")
                                 .font(.system(size: 12, design: .monospaced))
@@ -185,9 +299,9 @@ private struct FloatingBarSettingsTab: View {
 
                         Divider()
 
-                        Toggle("鼠标移到屏幕右上角状态栏区域时自动弹出浮动状态栏（悬停即出）", isOn: $settings.expandOnHover)
-                        Toggle("在主开关图标上滑动滚轮 / 双指轻扫切换弹出与收起", isOn: $settings.scrollToToggle)
-                        Toggle("在浮动状态栏中也同时展示顶部常驻图标", isOn: $settings.showAllItemsInFloatingBar)
+                        Toggle("鼠标悬停到顶部 BarKeep 主图标上时自动展开浮动面板", isOn: $settings.expandOnHover)
+                        Toggle("在主图标上滑动滚轮 / 双指轻扫切换展开与收起", isOn: $settings.scrollToToggle)
+                        Toggle("在浮动面板中也同时展示顶部常驻图标", isOn: $settings.showAllItemsInFloatingBar)
                         Toggle("登录 macOS 时自动启动 BarKeep", isOn: Binding(
                             get: { settings.launchAtLogin },
                             set: { settings.setLaunchAtLogin($0) }
@@ -201,7 +315,7 @@ private struct FloatingBarSettingsTab: View {
     }
 }
 
-// MARK: - Tab 2: Visual Icon Allocator
+// MARK: - Tab 2: Visual Icon Allocator & Custom Ordering
 
 private enum AllocatorFilter: String, CaseIterable, Identifiable {
     case all = "全部图标"
@@ -232,13 +346,17 @@ private struct IconAllocatorTab: View {
         }
     }
 
+    private var allHiddenOrderedIDs: [String] {
+        scanner.hiddenItems.map(\.id)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("精细管理每个应用及 macOS 系统图标的显隐位置")
+                    Text("精细管理每个图标的显隐归属与多行面板先后顺序")
                         .font(.system(size: 13, weight: .semibold))
-                    Text("支持第三方应用与系统原生图标（Wi-Fi、蓝牙、声音、输入法、电池、密码、天气等）零闪烁收纳。")
+                    Text("右栏越靠上的图标在多行面板中越靠前（第一排最靠近点击弹出位置），支持拖拽排序、上下微调或置顶。")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                 }
@@ -254,6 +372,13 @@ private struct IconAllocatorTab: View {
 
             HStack {
                 Spacer()
+                if !settings.customFloatingOrderIDs.isEmpty {
+                    Button("重置面板排序") {
+                        settings.customFloatingOrderIDs.removeAll()
+                        scanner.scanRunningMenuApps()
+                    }
+                    .controlSize(.small)
+                }
                 if !settings.hiddenFromDrawerIDs.isEmpty {
                     Button("恢复已忽略项 (\(settings.hiddenFromDrawerIDs.count))") {
                         settings.hiddenFromDrawerIDs.removeAll()
@@ -296,7 +421,7 @@ private struct IconAllocatorTab: View {
                                     scanner.scanRunningMenuApps()
                                 }
                             } label: {
-                                Label("隐藏进浮动栏", systemImage: "arrow.right.circle")
+                                Label("收纳进面板", systemImage: "arrow.right.circle")
                                     .font(.system(size: 11))
                             }
                             .buttonStyle(.bordered)
@@ -306,42 +431,74 @@ private struct IconAllocatorTab: View {
                     .listStyle(.plain)
                 }
 
-                GroupBox("下方浮动状态栏 · 已从顶部隐藏 (\(filteredHidden.count))") {
-                    List(filteredHidden) { item in
-                        HStack(spacing: 8) {
-                            AllocatorItemIconView(item: item)
-                            Text(item.name)
-                                .font(.system(size: 12, weight: .medium))
-                                .lineLimit(1)
-                            if item.isSystemItem {
-                                Text("系统")
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                    .foregroundStyle(.blue)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(Color.blue.opacity(0.14), in: Capsule())
-                            }
-                            Spacer()
-                            Button {
-                                settings.togglePinned(item.id)
-                                scanner.scanRunningMenuApps()
-                            } label: {
-                                Image(systemName: item.isPinned ? "pin.fill" : "pin")
-                                    .foregroundStyle(item.isPinned ? .orange : .secondary)
-                            }
-                            .buttonStyle(.borderless)
-                            .help("在浮动状态栏中靠左置顶")
-
-                            Button {
-                                MenuBarLayoutStore.shared.setItemHiddenInFloatingBar(item.id, hidden: false) {
-                                    scanner.scanRunningMenuApps()
+                GroupBox("下方多行浮动面板 · 已收纳 (\(filteredHidden.count))") {
+                    List {
+                        ForEach(filteredHidden) { item in
+                            HStack(spacing: 6) {
+                                AllocatorItemIconView(item: item)
+                                Text(item.name)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .lineLimit(1)
+                                if item.isSystemItem {
+                                    Text("系统")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .foregroundStyle(.blue)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Color.blue.opacity(0.14), in: Capsule())
                                 }
-                            } label: {
-                                Label("恢复到顶部", systemImage: "arrow.left.circle")
-                                    .font(.system(size: 11))
+                                Spacer()
+
+                                Button {
+                                    settings.moveFloatingItem(id: item.id, direction: -1, currentOrderedIDs: allHiddenOrderedIDs)
+                                    scanner.scanRunningMenuApps()
+                                } label: {
+                                    Image(systemName: "chevron.up")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.borderless)
+                                .help("向前排移动一位")
+
+                                Button {
+                                    settings.moveFloatingItem(id: item.id, direction: 1, currentOrderedIDs: allHiddenOrderedIDs)
+                                    scanner.scanRunningMenuApps()
+                                } label: {
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.borderless)
+                                .help("向后排移动一位")
+
+                                Button {
+                                    settings.togglePinned(item.id)
+                                    scanner.scanRunningMenuApps()
+                                } label: {
+                                    Image(systemName: item.isPinned ? "pin.fill" : "pin")
+                                        .foregroundStyle(item.isPinned ? .orange : .secondary)
+                                }
+                                .buttonStyle(.borderless)
+                                .help("固定在第一排最前（置顶）")
+
+                                Button {
+                                    MenuBarLayoutStore.shared.setItemHiddenInFloatingBar(item.id, hidden: false) {
+                                        scanner.scanRunningMenuApps()
+                                    }
+                                } label: {
+                                    Label("回顶部", systemImage: "arrow.left.circle")
+                                        .font(.system(size: 11))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
+                        }
+                        .onMove { indices, newOffset in
+                            guard filter == .all else { return }
+                            var ids = allHiddenOrderedIDs
+                            ids.move(fromOffsets: indices, toOffset: newOffset)
+                            settings.customFloatingOrderIDs = ids
+                            scanner.scanRunningMenuApps()
                         }
                     }
                     .listStyle(.plain)
@@ -390,7 +547,7 @@ private struct AppearanceSpacingTab: View {
                             }
                         }
 
-                        Text("提示：BarKeep 使用 macOS 原生状态栏图标排版，由系统自动流式对齐，绝不与其他图标重叠；如需调整它在状态栏中的前后顺序，和系统原生图标一样按住 ⌘ Command 键左右拖动即可。")
+                        Text("提示：BarKeep 使用 macOS 原生状态栏图标排版，由系统自动流式对齐，绝不与其他图标重叠；按住 ⌘ Command 键左右拖动主图标即可自由调整它在状态栏中的位置，点击时多行浮动面板也会自动跟随在新位置正下方弹出。")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }
@@ -453,17 +610,19 @@ private struct ShortcutsPermissionsTab: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                GroupBox("全局快捷键") {
+                GroupBox("全局快捷键与手势") {
                     VStack(alignment: .leading, spacing: 10) {
-                        shortcutRow(title: "在鼠标点击位置正下方弹出 / 收起浮动状态栏", keys: "单击顶部主图标（或 ⌃⌥B）")
+                        shortcutRow(title: "在弹出处正下方展开 / 收起多行浮动面板", keys: "单击顶部主图标（或 ⌃⌥B）")
+                        Divider()
+                        shortcutRow(title: "在浮动面板内直接展开实时布局定制抽屉", keys: "点击面板右下角滑块图标（或右键菜单）")
                         Divider()
                         shortcutRow(title: "直接打开 BarKeep 配置页面", keys: "双击顶部主图标")
                         Divider()
-                        shortcutRow(title: "打开浮动栏内某个第三方应用的配置页面", keys: "双击浮动栏内的对应应用图标")
+                        shortcutRow(title: "打开浮动面板内某个应用的配置页面", keys: "双击面板内的对应图标")
                         Divider()
                         shortcutRow(title: "打开菜单栏图标快速搜索面板", keys: "⌃ Control + ⌥ Option + F")
                         Divider()
-                        shortcutRow(title: "打开右键快捷管理菜单", keys: "右键点击顶部主图标")
+                        shortcutRow(title: "打开右键快捷管理菜单", keys: "右键点击顶部主图标或面板内图标")
                     }
                     .padding(8)
                 }

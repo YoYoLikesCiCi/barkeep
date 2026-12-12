@@ -5,6 +5,7 @@ import Combine
 
 enum ToggleIconPreset: String, CaseIterable, Identifiable {
     case ellipsis = "ellipsis"
+    case grid = "square.grid.2x2"
     case chevronDown = "chevron.compact.down"
     case menubar = "menubar.dock.rectangle"
     case sliders = "slider.horizontal.3"
@@ -15,6 +16,7 @@ enum ToggleIconPreset: String, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .ellipsis: return "经典三点 (•••)"
+        case .grid: return "网格面板 (⊞)"
         case .chevronDown: return "下拉指示 (⌄)"
         case .menubar: return "菜单栏浮窗框"
         case .sliders: return "控制滑块"
@@ -25,10 +27,70 @@ enum ToggleIconPreset: String, CaseIterable, Identifiable {
     var activeSymbol: String {
         switch self {
         case .ellipsis: return "ellipsis.circle.fill"
+        case .grid: return "square.grid.2x2.fill"
         case .chevronDown: return "chevron.compact.up"
         case .menubar: return "menubar.dock.rectangle.badge.record"
         case .sliders: return "slider.horizontal.below.rectangle"
         case .sparkles: return "sparkles"
+        }
+    }
+}
+
+enum FloatingLayoutStyle: String, CaseIterable, Identifiable {
+    case compactGrid = "compactGrid"
+    case labeledGrid = "labeledGrid"
+    case singleRow = "singleRow"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .compactGrid: return "多行紧凑网格"
+        case .labeledGrid: return "多行图文卡片"
+        case .singleRow: return "单行横向长条"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .compactGrid: return "多行网格"
+        case .labeledGrid: return "图文卡片"
+        case .singleRow: return "单行长条"
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .compactGrid: return "square.grid.3x2.fill"
+        case .labeledGrid: return "rectangle.grid.2x2.fill"
+        case .singleRow: return "rectangle.split.3x1"
+        }
+    }
+}
+
+enum FloatingAnchorAlignment: String, CaseIterable, Identifiable {
+    case centerBelowTrigger = "centerBelowTrigger"
+    case trailingBelowTrigger = "trailingBelowTrigger"
+    case leadingBelowTrigger = "leadingBelowTrigger"
+    case nearMouseCursor = "nearMouseCursor"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .centerBelowTrigger: return "弹出图标正下方 · 居中对齐"
+        case .trailingBelowTrigger: return "弹出图标正下方 · 右侧对齐（向左展开）"
+        case .leadingBelowTrigger: return "弹出图标正下方 · 左侧对齐（向右展开）"
+        case .nearMouseCursor: return "跟随鼠标当前位置就近弹出"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .centerBelowTrigger: return "居中"
+        case .trailingBelowTrigger: return "右对齐"
+        case .leadingBelowTrigger: return "左对齐"
+        case .nearMouseCursor: return "随鼠标"
         }
     }
 }
@@ -61,6 +123,42 @@ final class AppSettings: ObservableObject {
 
     @Published var floatingBarIconSize: Double {
         didSet { defaults.set(floatingBarIconSize, forKey: "floatingBarIconSize_v2") }
+    }
+
+    @Published var floatingLayoutStyle: FloatingLayoutStyle {
+        didSet { defaults.set(floatingLayoutStyle.rawValue, forKey: "floatingLayoutStyle_v8") }
+    }
+
+    @Published var floatingAnchorAlignment: FloatingAnchorAlignment {
+        didSet { defaults.set(floatingAnchorAlignment.rawValue, forKey: "floatingAnchorAlignment_v8") }
+    }
+
+    @Published var floatingGridColumns: Int {
+        didSet { defaults.set(floatingGridColumns, forKey: "floatingGridColumns_v8") }
+    }
+
+    @Published var floatingMaxVisibleRows: Int {
+        didSet { defaults.set(floatingMaxVisibleRows, forKey: "floatingMaxVisibleRows_v8") }
+    }
+
+    @Published var floatingCellSpacing: Double {
+        didSet { defaults.set(floatingCellSpacing, forKey: "floatingCellSpacing_v8") }
+    }
+
+    @Published var floatingCornerRadius: Double {
+        didSet { defaults.set(floatingCornerRadius, forKey: "floatingCornerRadius_v8") }
+    }
+
+    @Published var floatingGroupSystemItems: Bool {
+        didSet { defaults.set(floatingGroupSystemItems, forKey: "floatingGroupSystemItems_v8") }
+    }
+
+    @Published var floatingShowBottomToolbar: Bool {
+        didSet { defaults.set(floatingShowBottomToolbar, forKey: "floatingShowBottomToolbar_v8") }
+    }
+
+    @Published var customFloatingOrderIDs: [String] {
+        didSet { defaults.set(customFloatingOrderIDs, forKey: "customFloatingOrderIDs_v8") }
     }
 
     /// Independent saved offsets for non-notched vs notched displays so multi-screen setups never conflict
@@ -137,8 +235,48 @@ final class AppSettings: ObservableObject {
         if defaults.object(forKey: "floatingBarIconSize_v2") != nil {
             self.floatingBarIconSize = defaults.double(forKey: "floatingBarIconSize_v2")
         } else {
-            self.floatingBarIconSize = 20.0
+            self.floatingBarIconSize = 22.0
         }
+
+        let styleRaw = defaults.string(forKey: "floatingLayoutStyle_v8") ?? FloatingLayoutStyle.compactGrid.rawValue
+        self.floatingLayoutStyle = FloatingLayoutStyle(rawValue: styleRaw) ?? .compactGrid
+
+        let alignRaw = defaults.string(forKey: "floatingAnchorAlignment_v8") ?? FloatingAnchorAlignment.centerBelowTrigger.rawValue
+        self.floatingAnchorAlignment = FloatingAnchorAlignment(rawValue: alignRaw) ?? .centerBelowTrigger
+
+        if defaults.object(forKey: "floatingGridColumns_v8") != nil {
+            self.floatingGridColumns = max(3, min(12, defaults.integer(forKey: "floatingGridColumns_v8")))
+        } else {
+            self.floatingGridColumns = 6
+        }
+
+        if defaults.object(forKey: "floatingMaxVisibleRows_v8") != nil {
+            self.floatingMaxVisibleRows = max(2, min(10, defaults.integer(forKey: "floatingMaxVisibleRows_v8")))
+        } else {
+            self.floatingMaxVisibleRows = 4
+        }
+
+        if defaults.object(forKey: "floatingCellSpacing_v8") != nil {
+            self.floatingCellSpacing = defaults.double(forKey: "floatingCellSpacing_v8")
+        } else {
+            self.floatingCellSpacing = 6.0
+        }
+
+        if defaults.object(forKey: "floatingCornerRadius_v8") != nil {
+            self.floatingCornerRadius = defaults.double(forKey: "floatingCornerRadius_v8")
+        } else {
+            self.floatingCornerRadius = 12.0
+        }
+
+        self.floatingGroupSystemItems = defaults.bool(forKey: "floatingGroupSystemItems_v8")
+
+        if defaults.object(forKey: "floatingShowBottomToolbar_v8") != nil {
+            self.floatingShowBottomToolbar = defaults.bool(forKey: "floatingShowBottomToolbar_v8")
+        } else {
+            self.floatingShowBottomToolbar = true
+        }
+
+        self.customFloatingOrderIDs = defaults.stringArray(forKey: "customFloatingOrderIDs_v8") ?? []
 
         if defaults.object(forKey: "pillOffsetStandard_v7") != nil {
             self.pillOffsetStandard = defaults.double(forKey: "pillOffsetStandard_v7")
@@ -200,5 +338,34 @@ final class AppSettings: ObservableObject {
         } else {
             pinnedBundleIDs.insert(id)
         }
+    }
+
+    func moveFloatingItem(id: String, direction: Int, currentOrderedIDs: [String]) {
+        var order = currentOrderedIDs
+        guard let idx = order.firstIndex(of: id) else { return }
+        let targetIdx = max(0, min(order.count - 1, idx + direction))
+        guard targetIdx != idx else { return }
+        order.remove(at: idx)
+        order.insert(id, at: targetIdx)
+        customFloatingOrderIDs = order
+    }
+
+    func moveFloatingItemToFront(id: String, currentOrderedIDs: [String]) {
+        var order = currentOrderedIDs.filter { $0 != id }
+        order.insert(id, at: 0)
+        customFloatingOrderIDs = order
+    }
+
+    func resetFloatingLayoutDefaults() {
+        floatingLayoutStyle = .compactGrid
+        floatingAnchorAlignment = .centerBelowTrigger
+        floatingGridColumns = 6
+        floatingMaxVisibleRows = 4
+        floatingBarIconSize = 22.0
+        floatingCellSpacing = 6.0
+        floatingBarGapFromTop = 5.0
+        floatingCornerRadius = 12.0
+        floatingGroupSystemItems = false
+        floatingShowBottomToolbar = true
     }
 }

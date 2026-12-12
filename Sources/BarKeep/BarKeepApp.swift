@@ -25,11 +25,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         manager.setup()
 
         let hotKeys = HotKeyManager.shared
+        let resolveHotKeyAnchor: () -> NSPoint = {
+            if AppSettings.shared.floatingAnchorAlignment == .nearMouseCursor {
+                return NSEvent.mouseLocation
+            }
+            return MenuBarManager.shared.primaryPillAnchorPoint ?? NSEvent.mouseLocation
+        }
         hotKeys.onToggleHidden = {
-            FloatingBarController.shared.toggle(at: NSEvent.mouseLocation)
+            FloatingBarController.shared.toggle(at: resolveHotKeyAnchor())
         }
         hotKeys.onToggleFloatingBar = {
-            FloatingBarController.shared.toggle(at: NSEvent.mouseLocation)
+            FloatingBarController.shared.toggle(at: resolveHotKeyAnchor())
         }
         hotKeys.onOpenQuickSearch = {
             QuickSearchController.shared.toggle()
