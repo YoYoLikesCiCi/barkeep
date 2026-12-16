@@ -32,14 +32,14 @@ final class FloatingBarController: ObservableObject {
     private var localKeyMonitor: Any?
     private var autoHideTimer: Timer?
     private var lastAnchorPoint: NSPoint?
-    private var settingsCancellable: AnyCancellable?
+    private var cancellables = Set<AnyCancellable>()
 
     var isVisible: Bool {
         panel?.isVisible ?? false
     }
 
     private init() {
-        settingsCancellable = AppSettings.shared.objectWillChange
+        AppSettings.shared.objectWillChange
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 guard let self = self, self.isVisible else { return }
@@ -47,6 +47,16 @@ final class FloatingBarController: ObservableObject {
                     self.updatePanelFrame()
                 }
             }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self = self, self.isVisible else { return }
+                self.lastAnchorPoint = MenuBarManager.shared.anchorPoint()
+                self.updatePanelFrame()
+            }
+            .store(in: &cancellables)
     }
 
     func toggle(at anchorPoint: NSPoint? = nil) {
@@ -218,12 +228,23 @@ final class FloatingBarController: ObservableObject {
             backing: .buffered,
             defer: false
         )
-        p.level = .statusBar
+        p.level = .popUpMenu
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = true
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         p.contentView = hosting
+
+        NotificationCenter.default.publisher(for: NSWindow.didChangeScreenNotification, object: p)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self = self, self.isVisible else { return }
+                DispatchQueue.main.async {
+                    self.updatePanelFrame()
+                }
+            }
+            .store(in: &cancellables)
+
         self.panel = p
     }
 

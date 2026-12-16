@@ -41,9 +41,11 @@ final class MenuBarLayoutStore {
         "com.apple.ScriptMonitor"
     ]
 
+    private var screenResyncWorkItem: DispatchWorkItem?
+
     private init() {
         loadMenuBarClientFrameworkIfNeeded()
-        observeWorkspaceAppLaunches()
+        observeWorkspaceAndDisplayEvents()
     }
 
     private func loadMenuBarClientFrameworkIfNeeded() {
@@ -53,8 +55,10 @@ final class MenuBarLayoutStore {
         frameworksLoaded = true
     }
 
-    private func observeWorkspaceAppLaunches() {
-        NSWorkspace.shared.notificationCenter.addObserver(
+    private func observeWorkspaceAndDisplayEvents() {
+        let wsNC = NSWorkspace.shared.notificationCenter
+
+        wsNC.addObserver(
             forName: NSWorkspace.didLaunchApplicationNotification,
             object: nil,
             queue: .main
@@ -64,6 +68,52 @@ final class MenuBarLayoutStore {
                 self?.applyLiveVisibilityAssertion()
             }
         }
+
+        wsNC.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.scheduleMultiDisplayAssertionRefresh()
+            }
+        }
+
+        wsNC.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.applyLiveVisibilityAssertion()
+            }
+        }
+
+        // Re-assert visibility whenever an external display is connected, disconnected, or rearranged
+        // so MenuBarAgent's newly created secondary display controller immediately receives the restriction!
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.scheduleMultiDisplayAssertionRefresh()
+            }
+        }
+    }
+
+    private func scheduleMultiDisplayAssertionRefresh() {
+        screenResyncWorkItem?.cancel()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            self?.applyLiveVisibilityAssertion()
+        }
+        let followUp = DispatchWorkItem { [weak self] in
+            self?.invalidateEntriesCache()
+            self?.applyLiveVisibilityAssertion()
+            StatusItemScanner.shared.scanRunningMenuApps()
+        }
+        screenResyncWorkItem = followUp
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.80, execute: followUp)
     }
 
     func invalidateEntriesCache() {

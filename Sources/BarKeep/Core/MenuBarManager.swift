@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import Combine
+import CoreGraphics
 
 @MainActor
 final class MenuBarManager: NSObject, ObservableObject {
@@ -14,7 +15,14 @@ final class MenuBarManager: NSObject, ObservableObject {
     private var lastScrollTime: Date = .distantPast
     private var lastHoverShowTime: Date = .distantPast
 
+    /// Per-display cached horizontal center of the BarKeep status item so secondary/external displays
+    /// (where MenuBarAgent hosts a portal replica while NSStatusBarButton.window stays on the primary screen)
+    /// always anchor accurately on the active monitor.
+    private var knownToggleCenterXByDisplay: [CGDirectDisplayID: CGFloat] = [:]
+    private var lastStatusClickAnchor: NSPoint?
+
     private var localScrollMonitor: Any?
+    private var globalScrollMonitor: Any?
     private var globalHoverMonitor: Any?
     private var globalClickMonitor: Any?
     private var cancellables = Set<AnyCancellable>()
@@ -30,15 +38,11 @@ final class MenuBarManager: NSObject, ObservableObject {
     }
 
     func setup() {
-        // Seed initial right-side preferred position once so on notched 13"/14" MacBooks
-        // our status item starts near Control Center / Wi-Fi rather than hidden behind the notch.
-        // Once placed, macOS MenuBarAgent manages ⌘+Drag reordering natively with zero overlap!
         UserDefaults.standard.register(defaults: [
             "NSStatusItem Preferred Position BarKeep_MainToggle": 165.0
         ])
         seedInitialRightSidePositionIfUnset()
 
-        // 1. Create real native NSStatusItem managed by macOS MenuBarAgent (never overlaps any icon!)
         toggleItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         toggleItem.autosaveName = "BarKeep_MainToggle"
 
@@ -46,12 +50,11 @@ final class MenuBarManager: NSObject, ObservableObject {
             button.target = self
             button.action = #selector(handleStatusButtonClick(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            button.toolTip = "单击：弹出浮动状态栏 · 双击：打开配置页 · 按住 ⌘ 拖动：原生调整排序 · 右键：菜单"
+            button.toolTip = "单击：在当前屏幕弹出多行面板 · 双击：打开配置页 · 按住 ⌘ 拖动：调整排序 · 右键：菜单"
         }
 
         updateToggleVisuals()
 
-        // 2. Activate native visibility assertion after our NSStatusItem is registered with MenuBarAgent
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
             MenuBarLayoutStore.shared.initializeNativeVisibilityOnLaunch()
         }
@@ -66,20 +69,85 @@ final class MenuBarManager: NSObject, ObservableObject {
     }
 
     var currentMenuBarScreen: NSScreen? {
-        let mouse = NSEvent.mouseLocation
-        return ScreenBarGeometry.geometry(containing: mouse).screen
+        ScreenBarGeometry.screen(containing: NSEvent.mouseLocation)
     }
 
+    /// Resolves the floating panel anchor point on the specified screen (or the screen where the user's cursor currently resides),
+    /// ensuring external monitors never bounce back to the built-in display!
+    func anchorPoint(on targetScreen: NSScreen? = nil) -> NSPoint {
+        let geom = targetScreen.map { ScreenBarGeometry(screen: $0) }
+            ?? ScreenBarGeometry.geometry(containing: NSEvent.mouseLocation)
+        let centerX = estimatedToggleCenterX(for: geom)
+        return NSPoint(x: centerX, y: geom.floatingBarTopAnchorY)
+    }
+
+    /// Backwards-compatible active-screen anchor property (resolves on current cursor screen rather than primary screen only)
     var primaryPillAnchorPoint: NSPoint? {
-        if let win = toggleItem?.button?.window, win.frame.width > 0, win.frame.minX > 10 {
-            let geom = ScreenBarGeometry.geometry(containing: win.frame.origin)
-            return NSPoint(x: win.frame.midX, y: geom.floatingBarTopAnchorY)
+        anchorPoint(on: nil)
+    }
+
+    func estimatedToggleCenterX(for geom: ScreenBarGeometry) -> CGFloat {
+        // 1. If NSStatusBarButton's backing window lives on THIS exact display, use its exact midX
+        if let win = toggleItem?.button?.window, win.frame.width > 0 {
+            let winCenter = NSPoint(x: win.frame.midX, y: win.frame.midY)
+            let winGeom = ScreenBarGeometry.geometry(containing: winCenter)
+            if winGeom.displayID == geom.displayID {
+                knownToggleCenterXByDisplay[geom.displayID] = win.frame.midX
+                return win.frame.midX
+            }
+
+            // 2. If user already clicked BarKeep on this external display, use the exact recorded X if still within bounds
+            if let cachedX = knownToggleCenterXByDisplay[geom.displayID],
+               cachedX >= geom.screen.frame.minX + 24,
+               cachedX <= geom.screen.frame.maxX - 24 {
+                return cachedX
+            }
+
+            // 3. Mirror the trailing offset from the right edge of the primary status bar screen!
+            // macOS lays out trailing status items right-to-left from screen.frame.maxX identically on every monitor.
+            let distFromRight = winGeom.screen.frame.maxX - win.frame.midX
+            if distFromRight >= 20 && distFromRight <= winGeom.screen.frame.width - 40 {
+                let mirroredX = geom.screen.frame.maxX - distFromRight
+                return geom.clampXOutsideNotch(mirroredX, width: 28)
+            }
         }
-        return nil
+
+        if let cachedX = knownToggleCenterXByDisplay[geom.displayID],
+           cachedX >= geom.screen.frame.minX + 24,
+           cachedX <= geom.screen.frame.maxX - 24 {
+            return cachedX
+        }
+
+        return geom.clampXOutsideNotch(geom.screen.frame.maxX - 180, width: 28)
+    }
+
+    private func resolveClickAnchor(from sender: NSStatusBarButton?, clickMouse: NSPoint) -> NSPoint {
+        let clickedGeom = ScreenBarGeometry.geometry(containing: clickMouse)
+        var resolvedX = clickMouse.x
+
+        // Only snap to sender.window.midX when sender.window actually resides on the SAME display as the click!
+        // On external displays, MenuBarAgent forwards clicks from a remote scene replica while sender.window stays on Display 0.
+        if let win = sender?.window, win.frame.width > 0 {
+            let winCenter = NSPoint(x: win.frame.midX, y: win.frame.midY)
+            let winGeom = ScreenBarGeometry.geometry(containing: winCenter)
+            if winGeom.displayID == clickedGeom.displayID,
+               abs(win.frame.midX - clickMouse.x) <= max(48, win.frame.width * 1.6) {
+                resolvedX = win.frame.midX
+            }
+        }
+
+        knownToggleCenterXByDisplay[clickedGeom.displayID] = resolvedX
+        let anchor = NSPoint(x: resolvedX, y: clickedGeom.floatingBarTopAnchorY)
+        lastStatusClickAnchor = anchor
+        return anchor
+    }
+
+    func clearCachedDisplayPositions() {
+        knownToggleCenterXByDisplay.removeAll()
     }
 
     func repositionAllPills() {
-        // Real NSStatusItem is automatically reflowed by macOS MenuBarAgent without overlapping!
+        // Real NSStatusItem is automatically reflowed across all displays by macOS MenuBarAgent!
     }
 
     private func seedInitialRightSidePositionIfUnset() {
@@ -111,19 +179,14 @@ final class MenuBarManager: NSObject, ObservableObject {
         }
     }
 
-    // MARK: - Native Status Item Click, Double-Click & Right-Click
+    // MARK: - Native Status Item Click, Double-Click & Right-Click (Multi-Display Aware!)
 
     @objc private func handleStatusButtonClick(_ sender: NSStatusBarButton) {
-        let clickPoint: NSPoint = {
-            if let win = sender.window, win.frame.width > 0, win.frame.minX > 4 {
-                let geom = ScreenBarGeometry.geometry(containing: win.frame.origin)
-                return NSPoint(x: win.frame.midX, y: geom.floatingBarTopAnchorY)
-            }
-            return NSEvent.mouseLocation
-        }()
+        let rawMouse = NSEvent.mouseLocation
+        let clickAnchor = resolveClickAnchor(from: sender, clickMouse: rawMouse)
 
         guard let event = NSApp.currentEvent else {
-            onRequestToggleFloatingBar?(clickPoint)
+            onRequestToggleFloatingBar?(clickAnchor)
             return
         }
 
@@ -149,7 +212,7 @@ final class MenuBarManager: NSObject, ObservableObject {
 
         let work = DispatchWorkItem { [weak self] in
             self?.pendingSingleClickWork = nil
-            self?.onRequestToggleFloatingBar?(clickPoint)
+            self?.onRequestToggleFloatingBar?(clickAnchor)
         }
         pendingSingleClickWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.21, execute: work)
@@ -160,7 +223,7 @@ final class MenuBarManager: NSObject, ObservableObject {
     func presentContextMenu() {
         let menu = NSMenu()
 
-        let barTitle = isFloatingBarOpen ? "收起下方浮动面板" : "弹出下方多行浮动面板"
+        let barTitle = isFloatingBarOpen ? "收起下方浮动面板" : "在当前屏幕弹出多行浮动面板"
         let toggleBarItem = NSMenuItem(title: barTitle, action: #selector(menuToggleFloatingBar), keyEquivalent: "b")
         toggleBarItem.keyEquivalentModifierMask = [.control, .option]
         toggleBarItem.target = self
@@ -201,11 +264,11 @@ final class MenuBarManager: NSObject, ObservableObject {
     }
 
     @objc private func menuToggleFloatingBar() {
-        onRequestToggleFloatingBar?(primaryPillAnchorPoint ?? NSEvent.mouseLocation)
+        onRequestToggleFloatingBar?(lastStatusClickAnchor ?? anchorPoint())
     }
 
     @objc private func menuCustomizeFloatingBar() {
-        FloatingBarController.shared.showWithCustomizer(at: primaryPillAnchorPoint ?? NSEvent.mouseLocation)
+        FloatingBarController.shared.showWithCustomizer(at: lastStatusClickAnchor ?? anchorPoint())
     }
 
     @objc private func menuOpenIconAllocator() {
@@ -231,7 +294,7 @@ final class MenuBarManager: NSObject, ObservableObject {
         NSApp.terminate(nil)
     }
 
-    // MARK: - Observers & Gestures
+    // MARK: - Observers & Multi-Monitor Gestures
 
     private func setupObservers() {
         AppSettings.shared.$iconPreset
@@ -240,22 +303,60 @@ final class MenuBarManager: NSObject, ObservableObject {
                 self?.updateToggleVisuals()
             }
             .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.clearCachedDisplayPositions()
+            }
+            .store(in: &cancellables)
+    }
+
+    private func isMouseOverToggleZone(_ mouse: NSPoint) -> (Bool, NSPoint) {
+        let geom = ScreenBarGeometry.geometry(containing: mouse)
+        guard geom.isPointInMenuBarZone(mouse) else {
+            return (false, mouse)
+        }
+        let centerX = estimatedToggleCenterX(for: geom)
+        let hoverRect = NSRect(
+            x: centerX - 18,
+            y: geom.menuBarMinY - 4,
+            width: 36,
+            height: geom.menuBarHeight + 8
+        )
+        let anchor = NSPoint(x: centerX, y: geom.floatingBarTopAnchorY)
+        return (hoverRect.contains(mouse), anchor)
+    }
+
+    private func handleScrollEventIfOverToggle(_ event: NSEvent) {
+        guard AppSettings.shared.scrollToToggle else { return }
+        let delta = abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) ? event.scrollingDeltaX : event.scrollingDeltaY
+        guard abs(delta) > 2.5, Date().timeIntervalSince(lastScrollTime) > 0.35 else { return }
+
+        let mouse = NSEvent.mouseLocation
+        let toggleWin = toggleItem?.button?.window
+        let isDirectToggleWindow = (toggleWin != nil && event.window === toggleWin)
+        let (inZone, zoneAnchor) = isMouseOverToggleZone(mouse)
+
+        if isDirectToggleWindow || inZone {
+            lastScrollTime = Date()
+            let geom = ScreenBarGeometry.geometry(containing: mouse)
+            let anchor = inZone ? zoneAnchor : NSPoint(x: mouse.x, y: geom.floatingBarTopAnchorY)
+            onRequestToggleFloatingBar?(anchor)
+        }
     }
 
     private func setupEventMonitors() {
         localScrollMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel]) { [weak self] event in
-            guard let self = self,
-                  AppSettings.shared.scrollToToggle,
-                  let toggleWin = self.toggleItem?.button?.window,
-                  event.window === toggleWin else {
-                return event
-            }
-            let delta = abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) ? event.scrollingDeltaX : event.scrollingDeltaY
-            if abs(delta) > 2.5, Date().timeIntervalSince(self.lastScrollTime) > 0.35 {
-                self.lastScrollTime = Date()
-                self.onRequestToggleFloatingBar?(self.primaryPillAnchorPoint ?? NSEvent.mouseLocation)
-            }
+            self?.handleScrollEventIfOverToggle(event)
             return event
+        }
+
+        // Global scroll monitor ensures two-finger scroll over BarKeep on external monitors (hosted by MenuBarAgent portal) works too!
+        globalScrollMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.scrollWheel]) { [weak self] event in
+            Task { @MainActor in
+                self?.handleScrollEventIfOverToggle(event)
+            }
         }
 
         globalHoverMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved]) { [weak self] _ in
@@ -263,22 +364,13 @@ final class MenuBarManager: NSObject, ObservableObject {
                 guard let self = self,
                       AppSettings.shared.expandOnHover,
                       !self.isFloatingBarOpen,
-                      Date().timeIntervalSince(self.lastHoverShowTime) > 0.85,
-                      let win = self.toggleItem?.button?.window,
-                      win.frame.width > 0,
-                      win.frame.minX > 10 else { return }
+                      Date().timeIntervalSince(self.lastHoverShowTime) > 0.85 else { return }
 
                 let mouse = NSEvent.mouseLocation
-                let geom = ScreenBarGeometry.geometry(containing: mouse)
-                let hoverZone = NSRect(
-                    x: win.frame.minX - 10,
-                    y: geom.menuBarMinY - 4,
-                    width: win.frame.width + 20,
-                    height: geom.menuBarHeight + 8
-                )
-                if hoverZone.contains(mouse) {
+                let (inZone, anchor) = self.isMouseOverToggleZone(mouse)
+                if inZone {
                     self.lastHoverShowTime = Date()
-                    self.onRequestShowFloatingBar?(mouse)
+                    self.onRequestShowFloatingBar?(anchor)
                 }
             }
         }

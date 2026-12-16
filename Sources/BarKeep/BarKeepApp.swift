@@ -26,10 +26,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let hotKeys = HotKeyManager.shared
         let resolveHotKeyAnchor: () -> NSPoint = {
+            let mouse = NSEvent.mouseLocation
             if AppSettings.shared.floatingAnchorAlignment == .nearMouseCursor {
-                return NSEvent.mouseLocation
+                return mouse
             }
-            return MenuBarManager.shared.primaryPillAnchorPoint ?? NSEvent.mouseLocation
+            let activeScreen = ScreenBarGeometry.screen(containing: mouse)
+            return MenuBarManager.shared.anchorPoint(on: activeScreen)
         }
         hotKeys.onToggleHidden = {
             FloatingBarController.shared.toggle(at: resolveHotKeyAnchor())

@@ -301,20 +301,20 @@ final class StatusItemScanner: ObservableObject {
         }()
 
         if !matchKeywords.isEmpty {
-            for child in children {
+            let matchingChildren = children.filter { child in
                 let desc = (Self.axString(child, kAXDescriptionAttribute as CFString) ?? "")
                     + " " + (Self.axString(child, kAXTitleAttribute as CFString) ?? "")
                     + " " + (Self.axString(child, kAXIdentifierAttribute as CFString) ?? "")
                 let lower = desc.lowercased()
-                if matchKeywords.contains(where: { lower.contains($0) }) {
-                    if AXUIElementPerformAction(child, kAXPressAction as CFString) == .success {
-                        return true
-                    }
-                }
+                return matchKeywords.contains(where: { lower.contains($0) })
             }
-        } else if let first = children.first {
+            if let best = Self.closestAXElementToMouse(matchingChildren),
+               AXUIElementPerformAction(best, kAXPressAction as CFString) == .success {
+                return true
+            }
+        } else if let best = Self.closestAXElementToMouse(children) {
             // Dedicated process like TextInputMenuAgent, PasswordsMenuBarExtra, WeatherMenu
-            if AXUIElementPerformAction(first, kAXPressAction as CFString) == .success {
+            if AXUIElementPerformAction(best, kAXPressAction as CFString) == .success {
                 return true
             }
         }
@@ -432,16 +432,42 @@ final class StatusItemScanner: ObservableObject {
         var childrenRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(extrasBar as! AXUIElement, kAXChildrenAttribute as CFString, &childrenRef) == .success,
               let children = childrenRef as? [AXUIElement],
-              let first = children.first else { return false }
+              !children.isEmpty else { return false }
 
-        if AXUIElementPerformAction(first, kAXPressAction as CFString) == .success {
+        // If multiple display extras exist, prefer the one closest to the user's active screen cursor in Quartz space
+        let targetChild = Self.closestAXElementToMouse(children) ?? children[0]
+
+        if AXUIElementPerformAction(targetChild, kAXPressAction as CFString) == .success {
             return true
         }
-        if let frame = Self.axFrame(of: first), frame.width > 2, frame.minX > 2 {
+        if let frame = Self.axFrame(of: targetChild), frame.width > 2 {
             Self.postClickAtQuartzPoint(CGPoint(x: frame.midX, y: frame.midY))
             return true
         }
         return false
+    }
+
+    private static func currentMouseQuartzPoint() -> CGPoint {
+        let mouse = NSEvent.mouseLocation
+        let primaryMaxY = NSScreen.screens.first?.frame.maxY ?? 1080
+        return CGPoint(x: mouse.x, y: primaryMaxY - mouse.y)
+    }
+
+    private static func closestAXElementToMouse(_ elements: [AXUIElement]) -> AXUIElement? {
+        guard elements.count > 1 else { return elements.first }
+        let qMouse = currentMouseQuartzPoint()
+        var best: AXUIElement?
+        var bestDist = CGFloat.greatestFiniteMagnitude
+        for el in elements {
+            if let f = axFrame(of: el) {
+                let d = hypot(f.midX - qMouse.x, f.midY - qMouse.y)
+                if d < bestDist {
+                    bestDist = d
+                    best = el
+                }
+            }
+        }
+        return best ?? elements.first
     }
 
     private static func makeSystemItemIcon(spec: SystemStatusItemSpec) -> (NSImage, Bool) {

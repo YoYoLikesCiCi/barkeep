@@ -14,7 +14,7 @@ struct ScreenBarGeometry {
 
     init(screen: NSScreen) {
         self.screen = screen
-        self.displayID = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID) ?? 0
+        self.displayID = Self.displayID(for: screen)
 
         let leftArea = screen.auxiliaryTopLeftArea
         let rightArea = screen.auxiliaryTopRightArea
@@ -29,7 +29,6 @@ struct ScreenBarGeometry {
                 let h = max(safeTop, r.height, 32)
                 self.notchRect = CGRect(x: l.maxX, y: screen.frame.maxY - h, width: r.minX - l.maxX, height: h)
             } else {
-                // Fallback centered ~200pt camera housing estimate if auxiliary rects unavailable
                 let w: CGFloat = 200
                 let h = max(safeTop, 32)
                 self.notchRect = CGRect(x: screen.frame.midX - w * 0.5, y: screen.frame.maxY - h, width: w, height: h)
@@ -56,7 +55,8 @@ struct ScreenBarGeometry {
 
             let insetFromVisible = screen.frame.maxY - screen.visibleFrame.maxY
             let rawSysThickness = max(NSStatusBar.system.thickness, 24)
-            // When menu bar auto-hide is enabled, insetFromVisible is 0; fall back cleanly to system bar thickness (30pt on macOS 27)
+            // On external displays with separate-spaces off or auto-hide menu bar, insetFromVisible is 0;
+            // fall back to native status bar thickness (30pt on macOS 27).
             let barH: CGFloat
             if insetFromVisible >= 22 && insetFromVisible <= 48 {
                 barH = insetFromVisible
@@ -69,21 +69,67 @@ struct ScreenBarGeometry {
         }
     }
 
-    /// Inclusive hit-test that accounts for top-most pixel (mouse.y == screen.frame.maxY) and notched 37-44pt menu bar heights
+    static func displayID(for screen: NSScreen) -> CGDirectDisplayID {
+        (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID) ?? 0
+    }
+
+    /// Strict multi-monitor resolution that handles stacked monitors (e.g. external monitor directly above MacBook),
+    /// negative X/Y coordinates, and outer top/right boundary pixels without bleeding across screen seams.
+    static func screen(containing point: NSPoint) -> NSScreen {
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else {
+            return NSScreen.main!
+        }
+
+        // 1. Exact half-open CGRect containment (never ambiguous across adjacent display seams)
+        if let exact = screens.first(where: { $0.frame.contains(point) }) {
+            return exact
+        }
+
+        // 2. Inclusive outer-edge check (e.g. cursor pushed to the very top pixel y == screen.frame.maxY)
+        if let inclusive = screens.first(where: { s in
+            let f = s.frame
+            return point.x >= f.minX && point.x <= f.maxX && point.y >= f.minY && point.y <= f.maxY
+        }) {
+            return inclusive
+        }
+
+        // 3. Nearest screen by Euclidean distance to rect
+        var bestScreen = screens[0]
+        var bestDistSq = CGFloat.greatestFiniteMagnitude
+        for s in screens {
+            let f = s.frame
+            let clampedX = min(max(point.x, f.minX), f.maxX)
+            let clampedY = min(max(point.y, f.minY), f.maxY)
+            let dx = point.x - clampedX
+            let dy = point.y - clampedY
+            let distSq = dx * dx + dy * dy
+            if distSq < bestDistSq {
+                bestDistSq = distSq
+                bestScreen = s
+            }
+        }
+        return bestScreen
+    }
+
+    static func geometry(containing point: NSPoint) -> ScreenBarGeometry {
+        ScreenBarGeometry(screen: screen(containing: point))
+    }
+
     func containsScreenPoint(_ point: NSPoint) -> Bool {
-        screen.frame.insetBy(dx: -2, dy: -2).contains(point)
+        Self.displayID(for: Self.screen(containing: point)) == displayID
     }
 
     func isPointInMenuBarZone(_ point: NSPoint) -> Bool {
         guard containsScreenPoint(point) else { return false }
         let bottomThreshold = min(menuBarMinY, floatingBarTopAnchorY) - 4
-        return point.y >= bottomThreshold && point.y <= screen.frame.maxY + 4
+        return point.y >= bottomThreshold && point.y <= screen.frame.maxY + 2
     }
 
-    /// Ensures a pill of `width` never overlaps the physical camera notch cutout; snaps cleanly to nearest side of notch
+    /// Ensures a pill/point of `width` never overlaps the physical camera notch cutout; snaps cleanly to nearest side of notch
     func clampXOutsideNotch(_ candidateX: CGFloat, width: CGFloat) -> CGFloat {
-        let minScreenX = screen.frame.minX + 60
-        let maxScreenX = screen.frame.maxX - width - 60
+        let minScreenX = screen.frame.minX + 36
+        let maxScreenX = max(minScreenX, screen.frame.maxX - width - 36)
         var x = min(max(candidateX, minScreenX), maxScreenX)
 
         guard let notch = notchRect?.insetBy(dx: -6, dy: 0) else {
@@ -94,22 +140,12 @@ struct ScreenBarGeometry {
         if pillMaxX > notch.minX && x < notch.maxX {
             let pillCenter = x + width * 0.5
             if pillCenter >= notch.midX {
-                // Snap to right of notch (status bar side)
                 x = notch.maxX + 4
             } else {
-                // Snap to left of notch
                 x = notch.minX - width - 4
             }
         }
         return round(min(max(x, minScreenX), maxScreenX))
-    }
-
-    static func geometry(containing point: NSPoint) -> ScreenBarGeometry {
-        if let match = NSScreen.screens.first(where: { $0.frame.insetBy(dx: -2, dy: -2).contains(point) }) {
-            return ScreenBarGeometry(screen: match)
-        }
-        let fallback = NSScreen.main ?? NSScreen.screens.first!
-        return ScreenBarGeometry(screen: fallback)
     }
 
     static var anyScreenHasNotch: Bool {

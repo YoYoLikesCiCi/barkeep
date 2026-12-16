@@ -40,9 +40,9 @@ final class QuickSearchController {
         }
 
         guard let panel = panel else { return }
-        let screen = NSScreen.main ?? NSScreen.screens.first!
-        let x = screen.frame.midX - 240
-        let y = screen.frame.maxY - 420
+        let screen = ScreenBarGeometry.screen(containing: NSEvent.mouseLocation)
+        let x = round(screen.frame.midX - 240)
+        let y = round(screen.visibleFrame.maxY - 380)
         panel.setFrameOrigin(NSPoint(x: x, y: y))
 
         NSApp.activate(ignoringOtherApps: true)

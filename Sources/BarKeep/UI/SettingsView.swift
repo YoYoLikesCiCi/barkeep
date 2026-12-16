@@ -8,10 +8,15 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, ObservableObje
     @Published var selectedTab: Int = 0
     private var window: NSWindow?
 
+    var currentWindowScreen: NSScreen? {
+        window?.screen
+    }
+
     func show(tab: Int = 0) {
         selectedTab = tab
         StatusItemScanner.shared.scanRunningMenuApps()
         SpacingController.shared.reloadFromSystem()
+        let activeScreen = ScreenBarGeometry.screen(containing: NSEvent.mouseLocation)
 
         if window == nil {
             let contentView = SettingsRootView()
@@ -20,10 +25,18 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, ObservableObje
             win.title = "BarKeep — 多行浮动面板与菜单栏管理设置"
             win.styleMask = [.titled, .closable, .miniaturizable, .resizable]
             win.setContentSize(NSSize(width: 720, height: 610))
-            win.center()
             win.isReleasedWhenClosed = false
             win.delegate = self
             self.window = win
+        }
+
+        if let win = window, !win.isVisible || win.screen != activeScreen {
+            let vf = activeScreen.visibleFrame
+            let w = win.frame.width
+            let h = win.frame.height
+            let originX = round(vf.midX - w * 0.5)
+            let originY = round(vf.midY - h * 0.5)
+            win.setFrameOrigin(NSPoint(x: originX, y: originY))
         }
 
         NSApp.activate(ignoringOtherApps: true)
@@ -102,14 +115,14 @@ private struct FloatingBarSettingsTab: View {
                             Spacer()
                             Button("弹出并开启实时定制栏") {
                                 FloatingBarController.shared.showWithCustomizer(
-                                    at: MenuBarManager.shared.primaryPillAnchorPoint
+                                    at: MenuBarManager.shared.anchorPoint(on: SettingsWindowController.shared.currentWindowScreen)
                                 )
                             }
                             .controlSize(.small)
 
                             Button("弹出浮动面板预览") {
                                 FloatingBarController.shared.show(
-                                    at: MenuBarManager.shared.primaryPillAnchorPoint
+                                    at: MenuBarManager.shared.anchorPoint(on: SettingsWindowController.shared.currentWindowScreen)
                                 )
                             }
                             .buttonStyle(.borderedProminent)
