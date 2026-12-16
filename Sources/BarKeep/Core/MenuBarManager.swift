@@ -252,6 +252,10 @@ final class MenuBarManager: NSObject, ObservableObject {
         prefsItem.target = self
         menu.addItem(prefsItem)
 
+        let aboutItem = NSMenuItem(title: "关于 BarKeep (v\(AppBuildInfo.version))...", action: #selector(menuOpenAbout), keyEquivalent: "")
+        aboutItem.target = self
+        menu.addItem(aboutItem)
+
         menu.addItem(.separator())
 
         let quitItem = NSMenuItem(title: "退出 BarKeep", action: #selector(menuQuit), keyEquivalent: "q")
@@ -287,6 +291,10 @@ final class MenuBarManager: NSObject, ObservableObject {
 
     @objc private func menuOpenSettings() {
         onRequestOpenSettings?(0)
+    }
+
+    @objc private func menuOpenAbout() {
+        onRequestOpenSettings?(4)
     }
 
     @objc private func menuQuit() {

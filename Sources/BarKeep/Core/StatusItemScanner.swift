@@ -98,7 +98,7 @@ final class StatusItemScanner: ObservableObject {
                 isActiveOnMac = true // Clock & Control Center are always active
             } else if !spec.associatedBundles.isEmpty {
                 // Bundle-backed system item (Input Source, Passwords, Weather, TimeMachine, ScreenSharing)
-                isActiveOnMac = spec.associatedBundles.contains { runningByKey[$0] != nil }
+                isActiveOnMac = spec.associatedBundles.contains { runningByKey[$0] != nil } || settings.managedHiddenIDs.contains(spec.id)
             } else {
                 // ControlCenter module (Wi-Fi, Bluetooth, Sound, Battery, ScreenMirroring, Displays, Keyboard)
                 let inCCVisible: Bool = {

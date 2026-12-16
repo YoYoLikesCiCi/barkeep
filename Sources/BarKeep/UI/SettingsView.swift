@@ -22,7 +22,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, ObservableObje
             let contentView = SettingsRootView()
             let hosting = NSHostingController(rootView: contentView)
             let win = NSWindow(contentViewController: hosting)
-            win.title = "BarKeep — 多行浮动面板与菜单栏管理设置"
+            win.title = "BarKeep v\(AppBuildInfo.version) — 多行浮动面板与菜单栏管理设置"
             win.styleMask = [.titled, .closable, .miniaturizable, .resizable]
             win.setContentSize(NSSize(width: 720, height: 610))
             win.isReleasedWhenClosed = false
@@ -72,6 +72,12 @@ struct SettingsRootView: View {
                     Label("快捷键与权限", systemImage: "keyboard")
                 }
                 .tag(3)
+
+            AboutBarKeepTab()
+                .tabItem {
+                    Label("关于", systemImage: "info.circle")
+                }
+                .tag(4)
         }
         .padding(16)
         .frame(minWidth: 690, minHeight: 560)
@@ -683,6 +689,199 @@ private struct ShortcutsPermissionsTab: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+        }
+    }
+}
+
+// MARK: - Tab 5: About BarKeep & Multi-Display Runtime Diagnostics
+
+private struct AboutBarKeepTab: View {
+    @ObservedObject private var scanner = StatusItemScanner.shared
+    @State private var copiedFeedback: Bool = false
+    @State private var resyncedFeedback: Bool = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                // Header Hero Card
+                GroupBox {
+                    HStack(spacing: 16) {
+                        Image(nsImage: NSApp.applicationIconImage)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: 64, height: 64)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(spacing: 8) {
+                                Text("BarKeep")
+                                    .font(.system(size: 20, weight: .bold))
+                                Text("v\(AppBuildInfo.version)")
+                                    .font(.system(size: 12, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 2)
+                                    .background(Color.accentColor, in: Capsule())
+                                Text("Build \(AppBuildInfo.buildNumber)")
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            Text("原生轻量、零闪烁、多屏完美同步的现代 macOS 菜单栏多行收纳工具")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(.secondary)
+
+                            HStack(spacing: 10) {
+                                Button {
+                                    let text = AppBuildInfo.diagnosticReport(
+                                        shownCount: scanner.shownItems.count,
+                                        hiddenCount: scanner.hiddenItems.count
+                                    )
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(text, forType: .string)
+                                    copiedFeedback = true
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                                        copiedFeedback = false
+                                    }
+                                } label: {
+                                    Label(copiedFeedback ? "已复制版本与诊断信息" : "复制版本与诊断信息", systemImage: copiedFeedback ? "checkmark" : "doc.on.doc")
+                                }
+                                .controlSize(.small)
+
+                                Button {
+                                    if let url = URL(string: AppBuildInfo.githubURLString) {
+                                        NSWorkspace.shared.open(url)
+                                    }
+                                } label: {
+                                    Label("访问 GitHub 开源主页", systemImage: "link")
+                                }
+                                .controlSize(.small)
+                            }
+                            .padding(.top, 2)
+                        }
+
+                        Spacer()
+                    }
+                    .padding(8)
+                }
+
+                // Running Process & Version Details
+                GroupBox("当前运行实例与版本详情") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        infoRow(label: "软件版本 / 构建号", value: "\(AppBuildInfo.fullVersionLabel) · 发布日期 \(AppBuildInfo.buildDate)")
+                        Divider()
+                        infoRow(label: "Bundle Identifier", value: AppBuildInfo.bundleIdentifier)
+                        Divider()
+                        HStack {
+                            Text("当前运行程序路径")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 135, alignment: .leading)
+                            Text(AppBuildInfo.runningBundlePath)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer()
+                            Button("在访达中显示") {
+                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: AppBuildInfo.runningBundlePath)])
+                            }
+                            .controlSize(.mini)
+                        }
+                        Divider()
+                        infoRow(label: "进程 PID / 启动时间", value: "PID \(AppBuildInfo.processID) · 本次启动于 \(AppBuildInfo.launchTimeFormatted)")
+                        Divider()
+                        infoRow(label: "操作系统与芯片架构", value: AppBuildInfo.osAndArchDescription)
+                    }
+                    .padding(8)
+                }
+
+                // Live Multi-Monitor Diagnostics
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Label("多显示器连接状态与跨屏同步诊断 (\(AppBuildInfo.connectedScreens.count) 台显示器)", systemImage: "display.2")
+                                .font(.system(size: 12.5, weight: .semibold))
+                            Spacer()
+                            Button(resyncedFeedback ? "✓ 已同步所有屏幕" : "立即强制同步所有屏幕显隐") {
+                                MenuBarLayoutStore.shared.invalidateEntriesCache()
+                                MenuBarLayoutStore.shared.applyLiveVisibilityAssertion()
+                                scanner.scanRunningMenuApps()
+                                resyncedFeedback = true
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                                    resyncedFeedback = false
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        }
+
+                        ForEach(AppBuildInfo.connectedScreens) { scr in
+                            HStack(spacing: 8) {
+                                Image(systemName: scr.hasNotch ? "laptopcomputer" : "display")
+                                    .foregroundStyle(Color.accentColor)
+                                Text("屏幕 \(scr.index)：\(scr.name)")
+                                    .font(.system(size: 12, weight: .medium))
+                                Text(scr.hasNotch ? "刘海屏" : "无刘海屏")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(scr.hasNotch ? .orange : .blue)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background((scr.hasNotch ? Color.orange : Color.blue).opacity(0.14), in: Capsule())
+                                Spacer()
+                                Text("分辨率 \(scr.resolution) · 坐标 \(scr.origin) · 顶栏高 \(scr.menuBarHeight)pt")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                    .padding(8)
+                }
+
+                // Changelog
+                GroupBox("版本更新日志 (Changelog)") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        changelogItem(
+                            version: "v1.2.0 (2026-12-16)",
+                            highlights: "全新无私有权限依赖的 cfprefsd 实时 KVO 跨屏显隐引擎（彻底解决外接无刘海大屏上已收纳图标仍显示在原生顶栏的问题，零闪烁、免重启 MenuBarAgent）；全手势支持外接显示器与上下叠放屏幕就地弹出与热插拔同步；新增「关于」与版本诊断页。"
+                        )
+                        Divider()
+                        changelogItem(
+                            version: "v1.1.0 (2026-12-12)",
+                            highlights: "升级为紧贴点击图标正下方的多行紧凑网格 / 多行图文卡片面板，内置所见即所得实时定制抽屉与第一排图标自定义排序。"
+                        )
+                        Divider()
+                        changelogItem(
+                            version: "v1.0.0",
+                            highlights: "初始版本发布：原生 NSStatusItem 零重叠排版、支持第三方应用与 macOS 系统图标管理、Spotlight 风格菜单栏搜索 (⌃⌥F) 与系统间距调节。"
+                        )
+                    }
+                    .padding(8)
+                }
+            }
+            .padding(4)
+        }
+    }
+
+    private func infoRow(label: String, value: String) -> some View {
+        HStack {
+            Text(label)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .frame(width: 135, alignment: .leading)
+            Text(value)
+                .font(.system(size: 12, design: .monospaced))
+            Spacer()
+        }
+    }
+
+    private func changelogItem(version: String, highlights: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(version)
+                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+            Text(highlights)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
         }
     }
 }

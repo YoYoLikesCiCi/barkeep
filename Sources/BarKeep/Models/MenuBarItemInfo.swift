@@ -37,7 +37,36 @@ struct SystemStatusItemSpec {
     let launchAppPath: String?
     let moduleKeyInAgent: String?   // Key in TrailingItemPreferredPositions e.g. "module:WiFi"
     let visibleCCKey: String?       // Key in com.apple.controlcenter e.g. "NSStatusItem VisibleCC WiFi"
+    let groupShowKey: String?       // Key in group.com.apple.controlcenter e.g. "showWeather", "showTimeMachine"
     let defaultPosition: Double
+
+    init(
+        id: String,
+        assessmentEnumIndex: Int?,
+        associatedBundles: [String],
+        name: String,
+        sfSymbol: String,
+        appBundleIconPath: String?,
+        settingsURL: String,
+        launchAppPath: String?,
+        moduleKeyInAgent: String?,
+        visibleCCKey: String?,
+        groupShowKey: String? = nil,
+        defaultPosition: Double
+    ) {
+        self.id = id
+        self.assessmentEnumIndex = assessmentEnumIndex
+        self.associatedBundles = associatedBundles
+        self.name = name
+        self.sfSymbol = sfSymbol
+        self.appBundleIconPath = appBundleIconPath
+        self.settingsURL = settingsURL
+        self.launchAppPath = launchAppPath
+        self.moduleKeyInAgent = moduleKeyInAgent
+        self.visibleCCKey = visibleCCKey
+        self.groupShowKey = groupShowKey
+        self.defaultPosition = defaultPosition
+    }
 }
 
 enum SystemMenuBarCatalog {
@@ -117,7 +146,7 @@ enum SystemMenuBarCatalog {
             settingsURL: "x-apple.systempreferences:com.apple.ControlCenter-Settings.extension",
             launchAppPath: nil,
             moduleKeyInAgent: "module:ScreenMirroring",
-            visibleCCKey: nil,
+            visibleCCKey: "NSStatusItem VisibleCC ScreenMirroring",
             defaultPosition: 422.0
         ),
         SystemStatusItemSpec(
@@ -130,7 +159,7 @@ enum SystemMenuBarCatalog {
             settingsURL: "x-apple.systempreferences:com.apple.Displays-Settings.extension",
             launchAppPath: nil,
             moduleKeyInAgent: "module:Display",
-            visibleCCKey: nil,
+            visibleCCKey: "NSStatusItem VisibleCC Display",
             defaultPosition: 1017.0
         ),
         SystemStatusItemSpec(
@@ -143,7 +172,7 @@ enum SystemMenuBarCatalog {
             settingsURL: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension",
             launchAppPath: nil,
             moduleKeyInAgent: "module:KeyboardBrightness",
-            visibleCCKey: nil,
+            visibleCCKey: "NSStatusItem VisibleCC KeyboardBrightness",
             defaultPosition: 1030.0
         ),
         SystemStatusItemSpec(
@@ -170,6 +199,7 @@ enum SystemMenuBarCatalog {
             launchAppPath: "/System/Applications/Weather.app",
             moduleKeyInAgent: "status:com.apple.weather.menu::Item-0",
             visibleCCKey: nil,
+            groupShowKey: "showWeather",
             defaultPosition: 421.0
         ),
         SystemStatusItemSpec(
@@ -183,6 +213,7 @@ enum SystemMenuBarCatalog {
             launchAppPath: nil,
             moduleKeyInAgent: "status:com.apple.systemuiserver::com.apple.menuextra.TimeMachine",
             visibleCCKey: nil,
+            groupShowKey: "showTimeMachine",
             defaultPosition: 585.0
         ),
         SystemStatusItemSpec(

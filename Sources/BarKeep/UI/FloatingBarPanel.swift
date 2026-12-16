@@ -412,6 +412,10 @@ struct FloatingStatusBarStripView: View {
                     onDismiss()
                     manager.onRequestOpenSettings?(0)
                 }
+                Button("关于 BarKeep (v\(AppBuildInfo.version))...") {
+                    onDismiss()
+                    manager.onRequestOpenSettings?(4)
+                }
             }
         }
         .padding(.horizontal, 4)

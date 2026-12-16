@@ -15,44 +15,58 @@ final class MenuBarLayoutStore {
     private let menuBarAgentDomain = "com.apple.MenuBarAgent" as CFString
     private let positionsKey = "TrailingItemPreferredPositions" as CFString
 
-    private var groupPlistPath: String {
-        ("~/Library/Group Containers/group.com.apple.controlcenter/Library/Preferences/group.com.apple.controlcenter.plist" as NSString).expandingTildeInPath
+    private var groupContainerPath: String {
+        ("~/Library/Group Containers/group.com.apple.controlcenter" as NSString).expandingTildeInPath
     }
 
-    /// Active live MBAssessmentModeAssertion (retained strongly while hiding is active)
-    private var activeAssertion: AnyObject?
-    private var frameworksLoaded: Bool = false
+    private var groupDomainPath: CFString {
+        (groupContainerPath + "/Library/Preferences/group.com.apple.controlcenter") as CFString
+    }
+
+    private var groupPlistPath: String {
+        groupContainerPath + "/Library/Preferences/group.com.apple.controlcenter.plist"
+    }
+
     private var cachedTrackedEntries: [TrackedRegistryEntry] = []
+    private var groupDefaultsInstance: UserDefaults?
 
     /// ID temporarily revealed in the native menu bar so a hidden app or system icon can pop its menu
     private(set) var temporarilyRevealedID: String?
     private var tempRehideTimer: Timer?
+    private var screenResyncWorkItem: DispatchWorkItem?
 
-    /// Core system daemons that must always remain permitted unless explicitly associated with a user-hidden system item
-    private let coreUnrestrictedSystemBundles: [String] = [
+    /// Protected IDs that must never be disabled in trackedApplications
+    private let neverDisableIDs: Set<String> = [
         "io.github.yoyolikescici.barkeep",
         "BarKeep",
         "com.apple.controlcenter",
         "com.apple.MenuBarAgent",
-        "com.apple.Spotlight",
-        "com.apple.Siri",
-        "com.apple.screencaptureui",
-        "com.apple.accessoryaccess.uiagent",
         "com.apple.ScriptMonitor"
     ]
 
-    private var screenResyncWorkItem: DispatchWorkItem?
-
     private init() {
-        loadMenuBarClientFrameworkIfNeeded()
         observeWorkspaceAndDisplayEvents()
     }
 
-    private func loadMenuBarClientFrameworkIfNeeded() {
-        guard !frameworksLoaded else { return }
-        _ = dlopen("/System/Library/PrivateFrameworks/MenuBarClient.framework/MenuBarClient", RTLD_NOW)
-        _ = dlopen("/System/Library/PrivateFrameworks/MenuBarClientCore.framework/MenuBarClientCore", RTLD_NOW)
-        frameworksLoaded = true
+    /// Obtains a container-scoped UserDefaults connected directly to cfprefsd for group.com.apple.controlcenter,
+    /// firing cross-process KVO in MenuBarAgent across ALL connected displays in < 1ms without restarting MenuBarAgent!
+    private func groupContainerDefaults() -> UserDefaults? {
+        if let existing = groupDefaultsInstance {
+            return existing
+        }
+        let sel = NSSelectorFromString("_initWithSuiteName:container:")
+        let cls: AnyClass = UserDefaults.self
+        guard let method = class_getInstanceMethod(cls, sel) else { return nil }
+        typealias InitFn = @convention(c) (AnyObject, Selector, NSString, NSURL) -> UserDefaults
+        let containerURL = URL(fileURLWithPath: groupContainerPath)
+        let ud = unsafeBitCast(method_getImplementation(method), to: InitFn.self)(
+            cls.alloc() as AnyObject,
+            sel,
+            "group.com.apple.controlcenter" as NSString,
+            containerURL as NSURL
+        )
+        groupDefaultsInstance = ud
+        return ud
     }
 
     private func observeWorkspaceAndDisplayEvents() {
@@ -64,8 +78,12 @@ final class MenuBarLayoutStore {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.invalidateEntriesCache()
-                self?.applyLiveVisibilityAssertion()
+                // Give MenuBarAgent 0.25s to register any newly launched app in trackedApplications before syncing
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                    self?.invalidateEntriesCache()
+                    self?.applyLiveVisibilityAssertion()
+                    StatusItemScanner.shared.scanRunningMenuApps()
+                }
             }
         }
 
@@ -89,8 +107,6 @@ final class MenuBarLayoutStore {
             }
         }
 
-        // Re-assert visibility whenever an external display is connected, disconnected, or rearranged
-        // so MenuBarAgent's newly created secondary display controller immediately receives the restriction!
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,
@@ -102,9 +118,10 @@ final class MenuBarLayoutStore {
         }
     }
 
-    private func scheduleMultiDisplayAssertionRefresh() {
+    func scheduleMultiDisplayAssertionRefresh() {
         screenResyncWorkItem?.cancel()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            self?.invalidateEntriesCache()
             self?.applyLiveVisibilityAssertion()
         }
         let followUp = DispatchWorkItem { [weak self] in
@@ -113,7 +130,7 @@ final class MenuBarLayoutStore {
             StatusItemScanner.shared.scanRunningMenuApps()
         }
         screenResyncWorkItem = followUp
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.80, execute: followUp)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.70, execute: followUp)
     }
 
     func invalidateEntriesCache() {
@@ -156,7 +173,10 @@ final class MenuBarLayoutStore {
 
     // MARK: - Reading ControlCenter Tracked Entries
 
-    private func exportGroupPlistData() -> Data? {
+    private func readTrackedApplicationsBlob() -> Data? {
+        if let ud = groupContainerDefaults(), let data = ud.data(forKey: "trackedApplications"), !data.isEmpty {
+            return data
+        }
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
         proc.arguments = ["export", groupPlistPath, "-"]
@@ -167,20 +187,26 @@ final class MenuBarLayoutStore {
             try proc.run()
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
             proc.waitUntilExit()
-            if proc.terminationStatus == 0, !data.isEmpty {
-                return data
+            if proc.terminationStatus == 0,
+               !data.isEmpty,
+               let topDict = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+               let blob = topDict["trackedApplications"] as? Data {
+                return blob
             }
         } catch {}
-        return try? Data(contentsOf: URL(fileURLWithPath: groupPlistPath))
+        if let fileData = try? Data(contentsOf: URL(fileURLWithPath: groupPlistPath)),
+           let topDict = try? PropertyListSerialization.propertyList(from: fileData, options: [], format: nil) as? [String: Any],
+           let blob = topDict["trackedApplications"] as? Data {
+            return blob
+        }
+        return nil
     }
 
     func readTrackedEntries(forceRefresh: Bool = false) -> [TrackedRegistryEntry] {
         if !forceRefresh, !cachedTrackedEntries.isEmpty {
             return cachedTrackedEntries
         }
-        guard let data = exportGroupPlistData(),
-              let topDict = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
-              let blob = topDict["trackedApplications"] as? Data,
+        guard let blob = readTrackedApplicationsBlob(),
               let decoded = try? PropertyListSerialization.propertyList(from: blob, options: [], format: nil) as? [Any] else {
             return cachedTrackedEntries
         }
@@ -208,7 +234,7 @@ final class MenuBarLayoutStore {
 
     func initializeNativeVisibilityOnLaunch() {
         let settings = AppSettings.shared
-        let entries = readTrackedEntries()
+        let entries = readTrackedEntries(forceRefresh: true)
 
         if !settings.hasInitializedNativeHideV3, !entries.isEmpty {
             let preDisabled = entries.filter { !$0.isAllowed }.map { $0.canonicalID }
@@ -225,7 +251,6 @@ final class MenuBarLayoutStore {
             }
 
             let protectedPrefixes = ["io.github.yoyolikescici.barkeep", "BarKeep", "com.apple."]
-            // On notched MacBook screens, auxiliaryTopRightArea is ~580pt wide, so default to a tighter initial threshold
             let defaultKeepMaxPos: Double = ScreenBarGeometry.anyScreenHasNotch ? 215.0 : 310.0
             var toHide = Set<String>()
             for entry in entries where entry.isAllowed {
@@ -245,7 +270,7 @@ final class MenuBarLayoutStore {
         applyLiveVisibilityAssertion()
     }
 
-    // MARK: - Zero-Flicker Live Visibility Updates (Both Apps & System Icons!)
+    // MARK: - Zero-Flicker All-Display Live Visibility Updates (Both Apps & System Icons!)
 
     func setItemHiddenInFloatingBar(_ canonicalID: String, hidden: Bool, completion: (() -> Void)? = nil) {
         let settings = AppSettings.shared
@@ -258,10 +283,11 @@ final class MenuBarLayoutStore {
             }
         } else {
             settings.managedHiddenIDs.remove(canonicalID)
+            settings.userPreDisabledIDs.remove(canonicalID)
         }
 
         applyLiveVisibilityAssertion()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
             MenuBarManager.shared.repositionAllPills()
             completion?()
         }
@@ -269,7 +295,6 @@ final class MenuBarLayoutStore {
 
     func hideAllExceptRightmost(keepCount: Int, items: [MenuBarItemInfo], completion: (() -> Void)? = nil) {
         let settings = AppSettings.shared
-        // Preserve user's explicit system item choices while batch-curating third-party apps
         var newHidden = settings.managedHiddenIDs.filter { id in
             id.hasPrefix("system:") || SystemMenuBarCatalog.spec(for: id) != nil
         }
@@ -282,7 +307,7 @@ final class MenuBarLayoutStore {
         settings.managedHiddenIDs = newHidden
         temporarilyRevealedID = nil
         applyLiveVisibilityAssertion()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
             MenuBarManager.shared.repositionAllPills()
             completion?()
         }
@@ -292,7 +317,7 @@ final class MenuBarLayoutStore {
         AppSettings.shared.managedHiddenIDs.removeAll()
         temporarilyRevealedID = nil
         applyLiveVisibilityAssertion()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
             MenuBarManager.shared.repositionAllPills()
             completion?()
         }
@@ -305,7 +330,7 @@ final class MenuBarLayoutStore {
         temporarilyRevealedID = canonicalID
         applyLiveVisibilityAssertion()
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
             ready()
         }
 
@@ -325,153 +350,190 @@ final class MenuBarLayoutStore {
         applyLiveVisibilityAssertion()
     }
 
+    /// Restores all BarKeep-managed items back to visible across all displays when quitting BarKeep
     func invalidateAssertionOnTerminate() {
-        invalidateObject(activeAssertion)
-        activeAssertion = nil
+        tempRehideTimer?.invalidate()
+        tempRehideTimer = nil
+        temporarilyRevealedID = nil
+        syncLivePreferences(activeHiddenIDs: [])
     }
 
-    // MARK: - Core MBAssessmentModeConfiguration + MBAssessmentModeAssertion Bridge
+    // MARK: - Entitlement-Free Live cfprefsd KVO Sync (100% Identical on Built-in & External Displays, Zero Daemon Restart!)
 
     func applyLiveVisibilityAssertion() {
-        loadMenuBarClientFrameworkIfNeeded()
         let settings = AppSettings.shared
-        let hiddenIDs = settings.managedHiddenIDs
-
-        if hiddenIDs.isEmpty {
-            invalidateObject(activeAssertion)
-            activeAssertion = nil
-            return
+        var effectiveHidden = settings.managedHiddenIDs
+        if let revealed = temporarilyRevealedID {
+            effectiveHidden.remove(revealed)
         }
-
-        guard let cfgCls: AnyClass = NSClassFromString("MBAssessmentModeConfiguration"),
-              let assCls: AnyClass = NSClassFromString("MBAssessmentModeAssertion") else {
-            return
-        }
-
-        let allowedSystemItems = computeAllowedSystemItemNumbers(hiddenCanonicalIDs: hiddenIDs) as NSArray
-        let allowedBundles = computeAllowedBundleIdentifiers(hiddenCanonicalIDs: hiddenIDs) as NSArray
-
-        let cfgSel = NSSelectorFromString("initWithAllowedSystemItems:allowedBundleIdentifiers:")
-        guard let cfgMethod = class_getInstanceMethod(cfgCls, cfgSel) else { return }
-        typealias CfgInitFn = @convention(c) (AnyObject, Selector, NSArray, NSArray) -> AnyObject
-        let cfgImp = method_getImplementation(cfgMethod)
-        let configObj = unsafeBitCast(cfgImp, to: CfgInitFn.self)(
-            cfgCls.alloc() as AnyObject,
-            cfgSel,
-            allowedSystemItems,
-            allowedBundles
-        )
-
-        let initSel = NSSelectorFromString("init")
-        guard let initMethod = class_getInstanceMethod(assCls, initSel) else { return }
-        typealias AssInitFn = @convention(c) (AnyObject, Selector) -> AnyObject
-        let initImp = method_getImplementation(initMethod)
-        let newAssertion = unsafeBitCast(initImp, to: AssInitFn.self)(assCls.alloc() as AnyObject, initSel)
-
-        let actSel = NSSelectorFromString("activateWithConfiguration:completionHandler:")
-        guard let actMethod = class_getInstanceMethod(assCls, actSel) else { return }
-        typealias CompletionBlock = @convention(block) (NSError?) -> Void
-        typealias ActFn = @convention(c) (AnyObject, Selector, AnyObject, @escaping CompletionBlock) -> Void
-        let actImp = method_getImplementation(actMethod)
-
-        let previousAssertion = self.activeAssertion
-        self.activeAssertion = newAssertion
-
-        invalidateObject(previousAssertion)
-
-        let completion: CompletionBlock = { _ in }
-        unsafeBitCast(actImp, to: ActFn.self)(newAssertion, actSel, configObj, completion)
+        syncLivePreferences(activeHiddenIDs: effectiveHidden)
     }
 
-    private func invalidateObject(_ assertionObj: AnyObject?) {
-        guard let obj = assertionObj else { return }
-        let invSel = NSSelectorFromString("invalidate")
-        guard let cls = object_getClass(obj),
-              let invMethod = class_getInstanceMethod(cls, invSel) else { return }
-        typealias InvFn = @convention(c) (AnyObject, Selector) -> Void
-        let invImp = method_getImplementation(invMethod)
-        unsafeBitCast(invImp, to: InvFn.self)(obj, invSel)
-    }
+    private func syncLivePreferences(activeHiddenIDs: Set<String>) {
+        let settings = AppSettings.shared
+        guard let groupUD = groupContainerDefaults() else { return }
 
-    /// Computes allowed MBSystemItemIdentifier enum values (0..254), omitting any user-hidden system:<index> items!
-    private func computeAllowedSystemItemNumbers(hiddenCanonicalIDs: Set<String>) -> [NSNumber] {
-        var omittedIndices = Set<Int>()
-        for spec in SystemMenuBarCatalog.allSpecs {
-            if let enumIdx = spec.assessmentEnumIndex,
-               hiddenCanonicalIDs.contains(spec.id),
-               temporarilyRevealedID != spec.id {
-                omittedIndices.insert(enumIdx)
-            }
-        }
-        return (0..<255).compactMap { idx in
-            omittedIndices.contains(idx) ? nil : NSNumber(value: idx)
-        }
-    }
-
-    private func computeAllowedBundleIdentifiers(hiddenCanonicalIDs: Set<String>) -> [String] {
-        var allowed = Set<String>(coreUnrestrictedSystemBundles)
-        if let ownBundle = Bundle.main.bundleIdentifier {
-            allowed.insert(ownBundle)
-        }
-
-        var explicitlyHiddenIdentifiers = Set<String>()
-
-        // 1. Check bundle-backed system items (Input Source, Passwords, Weather, TimeMachine, ScreenSharing)
+        // Expand bundle-backed system specs if hidden
+        var hiddenBundlesAndIDs = activeHiddenIDs
         for spec in SystemMenuBarCatalog.allSpecs where !spec.associatedBundles.isEmpty {
-            if hiddenCanonicalIDs.contains(spec.id) && temporarilyRevealedID != spec.id {
-                explicitlyHiddenIdentifiers.formUnion(spec.associatedBundles)
-            } else {
-                allowed.formUnion(spec.associatedBundles)
+            if activeHiddenIDs.contains(spec.id) {
+                hiddenBundlesAndIDs.formUnion(spec.associatedBundles)
+            }
+        }
+        let hideKarabiner = hiddenBundlesAndIDs.contains { $0.hasPrefix("org.pqrs.Karabiner") }
+
+        // 1. Sync trackedApplications in group.com.apple.controlcenter via live UserDefaults KVO
+        if let blob = readTrackedApplicationsBlob(),
+           var decoded = try? PropertyListSerialization.propertyList(from: blob, options: [], format: nil) as? [Any] {
+            var didMutateTracked = false
+            var idx = 0
+            while idx + 1 < decoded.count {
+                if let keyDict = decoded[idx] as? NSDictionary,
+                   let valDict = decoded[idx + 1] as? NSDictionary {
+                    let currentAllowed = (valDict["isAllowed"] as? Bool) ?? true
+                    let (canonicalOpt, allIDs) = Self.extractIdentifiers(keyDict: keyDict, valDict: valDict)
+                    if let canonical = canonicalOpt {
+                        let desiredAllowed: Bool
+                        if neverDisableIDs.contains(canonical) || !neverDisableIDs.isDisjoint(with: allIDs) {
+                            desiredAllowed = true
+                        } else if canonical == temporarilyRevealedID || (temporarilyRevealedID != nil && allIDs.contains(temporarilyRevealedID!)) {
+                            desiredAllowed = true
+                        } else if hiddenBundlesAndIDs.contains(canonical)
+                                    || !hiddenBundlesAndIDs.isDisjoint(with: allIDs)
+                                    || (hideKarabiner && canonical.hasPrefix("org.pqrs.Karabiner")) {
+                            desiredAllowed = false
+                        } else if settings.userPreDisabledIDs.contains(canonical) {
+                            desiredAllowed = false
+                        } else {
+                            desiredAllowed = true
+                        }
+
+                        if currentAllowed != desiredAllowed {
+                            let mutableVal = NSMutableDictionary(dictionary: valDict)
+                            mutableVal["isAllowed"] = desiredAllowed
+                            decoded[idx + 1] = mutableVal
+                            didMutateTracked = true
+                        }
+                    }
+                }
+                idx += 2
+            }
+
+            if didMutateTracked,
+               let updatedBlob = try? PropertyListSerialization.data(fromPropertyList: decoded, format: .binary, options: 0) {
+                groupUD.set(updatedBlob, forKey: "trackedApplications")
+                groupUD.synchronize()
+                CFPreferencesSetValue(
+                    "trackedApplications" as CFString,
+                    updatedBlob as CFData,
+                    groupDomainPath,
+                    kCFPreferencesCurrentUser,
+                    kCFPreferencesAnyHost
+                )
+                CFPreferencesSynchronize(groupDomainPath, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+                cachedTrackedEntries.removeAll()
             }
         }
 
-        // 2. Check third-party & tracked registry entries
-        let entries = readTrackedEntries()
-        for entry in entries {
-            let isEntryHidden = hiddenCanonicalIDs.contains(entry.canonicalID) && (entry.canonicalID != temporarilyRevealedID)
-            if isEntryHidden {
-                explicitlyHiddenIdentifiers.formUnion(entry.allIdentifiers)
-                explicitlyHiddenIdentifiers.insert(entry.canonicalID)
-            } else if entry.isAllowed || entry.canonicalID == temporarilyRevealedID {
-                for id in entry.allIdentifiers where !id.hasPrefix("file://") && !id.hasPrefix("/") {
-                    if !explicitlyHiddenIdentifiers.contains(id) {
-                        allowed.insert(id)
+        // 2. Sync System Status Items (Weather, TimeMachine, Control Center modules, Input Source)
+        let ccUD = UserDefaults(suiteName: "com.apple.controlcenter")
+        var didMutateCC = false
+        var didMutateGroupFlags = false
+
+        for spec in SystemMenuBarCatalog.allSpecs {
+            let shouldHideSpec = activeHiddenIDs.contains(spec.id)
+            let backupKey = "SystemItemOriginalVisible_\(spec.id)"
+
+            if let groupKey = spec.groupShowKey {
+                let currentVal = (groupUD.object(forKey: groupKey) as? Bool) ?? true
+                if shouldHideSpec {
+                    if UserDefaults.standard.object(forKey: backupKey) == nil {
+                        UserDefaults.standard.set(currentVal, forKey: backupKey)
+                    }
+                    if currentVal != false {
+                        groupUD.set(false, forKey: groupKey)
+                        CFPreferencesSetValue(groupKey as CFString, kCFBooleanFalse, groupDomainPath, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+                        didMutateGroupFlags = true
+                    }
+                } else if let savedOrig = UserDefaults.standard.object(forKey: backupKey) as? Bool {
+                    if currentVal != savedOrig {
+                        groupUD.set(savedOrig, forKey: groupKey)
+                        CFPreferencesSetValue(groupKey as CFString, savedOrig ? kCFBooleanTrue : kCFBooleanFalse, groupDomainPath, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+                        didMutateGroupFlags = true
+                    }
+                    if !settings.managedHiddenIDs.contains(spec.id) {
+                        UserDefaults.standard.removeObject(forKey: backupKey)
+                    }
+                }
+            }
+
+            if let ccKey = spec.visibleCCKey, let ccUD = ccUD {
+                let currentVal = (ccUD.object(forKey: ccKey) as? Bool) ?? true
+                if shouldHideSpec {
+                    if UserDefaults.standard.object(forKey: backupKey) == nil {
+                        UserDefaults.standard.set(currentVal, forKey: backupKey)
+                    }
+                    if currentVal != false {
+                        ccUD.set(false, forKey: ccKey)
+                        CFPreferencesSetAppValue(ccKey as CFString, kCFBooleanFalse, "com.apple.controlcenter" as CFString)
+                        didMutateCC = true
+                    }
+                } else if let savedOrig = UserDefaults.standard.object(forKey: backupKey) as? Bool {
+                    if currentVal != savedOrig {
+                        ccUD.set(savedOrig, forKey: ccKey)
+                        CFPreferencesSetAppValue(ccKey as CFString, savedOrig ? kCFBooleanTrue : kCFBooleanFalse, "com.apple.controlcenter" as CFString)
+                        didMutateCC = true
+                    }
+                    if !settings.managedHiddenIDs.contains(spec.id) {
+                        UserDefaults.standard.removeObject(forKey: backupKey)
                     }
                 }
             }
         }
 
-        // 3. Include running processes unless they belong to an explicitly hidden app or hidden system item
-        for app in NSWorkspace.shared.runningApplications {
-            let bid = app.bundleIdentifier ?? ""
-            let exeName = app.executableURL?.lastPathComponent ?? ""
-            let exePath = app.executableURL?.path ?? ""
-
-            var outerBID = ""
-            if var url = app.bundleURL ?? app.executableURL {
-                while url.path.count > 4 {
-                    if url.pathExtension == "app" {
-                        outerBID = Bundle(url: url)?.bundleIdentifier ?? ""
-                        break
-                    }
-                    url = url.deletingLastPathComponent()
+        // Input Source (com.apple.TextInputMenu -> visible)
+        let inputSpecID = "com.apple.TextInputMenuAgent"
+        let inputBackupKey = "SystemItemOriginalVisible_\(inputSpecID)"
+        let hideInput = activeHiddenIDs.contains(inputSpecID)
+        if let tiUD = UserDefaults(suiteName: "com.apple.TextInputMenu") {
+            let curVisible = (tiUD.object(forKey: "visible") as? Bool) ?? true
+            if hideInput {
+                if UserDefaults.standard.object(forKey: inputBackupKey) == nil {
+                    UserDefaults.standard.set(curVisible, forKey: inputBackupKey)
                 }
-            }
-
-            let candidates = [bid, outerBID, exeName, exePath].filter { !$0.isEmpty }
-            var belongsToHidden = candidates.contains { explicitlyHiddenIdentifiers.contains($0) }
-            if !belongsToHidden, explicitlyHiddenIdentifiers.contains(where: { $0.hasPrefix("org.pqrs.Karabiner") }), bid.hasPrefix("org.pqrs.Karabiner") {
-                belongsToHidden = true
-            }
-
-            if !belongsToHidden {
-                if !bid.isEmpty { allowed.insert(bid) }
-                if !outerBID.isEmpty { allowed.insert(outerBID) }
-                if !exeName.isEmpty { allowed.insert(exeName) }
+                if curVisible != false {
+                    tiUD.set(false, forKey: "visible")
+                    tiUD.synchronize()
+                    DistributedNotificationCenter.default().postNotificationName(
+                        NSNotification.Name("AppleSelectedInputSourcesChangedNotification"),
+                        object: nil,
+                        deliverImmediately: true
+                    )
+                }
+            } else if let savedOrig = UserDefaults.standard.object(forKey: inputBackupKey) as? Bool {
+                if curVisible != savedOrig {
+                    tiUD.set(savedOrig, forKey: "visible")
+                    tiUD.synchronize()
+                    DistributedNotificationCenter.default().postNotificationName(
+                        NSNotification.Name("AppleSelectedInputSourcesChangedNotification"),
+                        object: nil,
+                        deliverImmediately: true
+                    )
+                }
+                if !settings.managedHiddenIDs.contains(inputSpecID) {
+                    UserDefaults.standard.removeObject(forKey: inputBackupKey)
+                }
             }
         }
 
-        return Array(allowed)
+        if didMutateGroupFlags {
+            groupUD.synchronize()
+            CFPreferencesSynchronize(groupDomainPath, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+        }
+        if didMutateCC {
+            ccUD?.synchronize()
+            CFPreferencesAppSynchronize("com.apple.controlcenter" as CFString)
+        }
     }
 
     static func extractIdentifiers(keyDict: NSDictionary, valDict: NSDictionary) -> (canonical: String?, all: Set<String>) {
